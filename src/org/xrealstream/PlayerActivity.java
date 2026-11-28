@@ -1,0 +1,334 @@
+package org.xrealstream;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import java.util.Locale;
+import java.util.UUID;
+
+public final class PlayerActivity extends Activity {
+    private static final int PICK = 41;
+    private static final int SURFACE = 0xff20253a, TEXT = 0xfff5f5ff, MUTED = 0xffb9c0d9;
+    private static final int ACCENT = 0xffc4ffdf;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Uri selected;
+    private String title = "Файл ещё не выбран";
+    private String mime;
+    private String session;
+    private boolean external, draggingTime, draggingVolume;
+    private TextView source, connection, format, time, volumeLabel;
+    private Button primary, stop;
+    private SeekBar timeline, volume;
+    private StreamService.State state;
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            render();
+            ui.postDelayed(this, 300);
+        }
+    };
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(0xff111420);
+        getWindow().setNavigationBarColor(0xff111420);
+        buildUi();
+        if (saved != null) {
+            selected = saved.getParcelable("file");
+            title = saved.getString("title", title);
+            mime = saved.getString("mime");
+            session = saved.getString("session");
+            external = saved.getBoolean("external");
+        } else {
+            Intent intent = getIntent();
+            Uri media = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
+            if (Intent.ACTION_SEND.equals(intent.getAction())) {
+                media = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (media == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0)
+                    media = intent.getClipData().getItemAt(0).getUri();
+            }
+            if (media != null) {
+                external = intent.getBooleanExtra("return_result", false);
+                choose(media, intent.getType());
+                String supplied = intent.getStringExtra("title");
+                if (supplied != null && !supplied.trim().isEmpty()) title = supplied;
+                Object offset = intent.getExtras() == null ? null : intent.getExtras().get("position");
+                play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
+            } else if (StreamService.current != null && StreamService.current.phase < StreamService.ENDED) {
+                session = StreamService.current.id;
+                title = StreamService.current.title;
+            }
+        }
+        render();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putParcelable("file", selected);
+        out.putString("title", title);
+        out.putString("mime", mime);
+        out.putString("session", session);
+        out.putBoolean("external", external);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        ui.post(refresh);
+    }
+
+    @Override protected void onStop() {
+        ui.removeCallbacks(refresh);
+        super.onStop();
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable surface(int color, int radius) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        return background;
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView label = new TextView(this);
+        label.setText(value);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        if (bold) label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return label;
+    }
+
+    private Button button(String label, int bg, int fg) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(16);
+        button.setTextColor(fg);
+        button.setBackground(surface(bg, 14));
+        button.setMinHeight(dp(50));
+        return button;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setBackground(surface(SURFACE, 22));
+        return card;
+    }
+
+    private void add(LinearLayout container, View view, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(top);
+        container.addView(view, params);
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff111420, 0xff1d2541}));
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(24), dp(32), dp(24), dp(24));
+        scroll.addView(column);
+        setContentView(scroll);
+
+        add(column, text("XREAL Stream", 32, TEXT, true), 0);
+        connection = text("Включите USB-модем и подключите очки", 15, MUTED, false);
+        add(column, connection, 5);
+
+        LinearLayout media = card();
+        add(column, media, 25);
+        add(media, text("Источник видео", 14, MUTED, true), 0);
+        source = text(title, 22, TEXT, true);
+        source.setMaxLines(2);
+        add(media, source, 7);
+        format = text("", 14, MUTED, false);
+        add(media, format, 3);
+        Button pick = button("Выбрать видео", 0xff313a56, TEXT);
+        pick.setOnClickListener(v -> pickFile());
+        add(media, pick, 16);
+
+        LinearLayout controls = card();
+        add(column, controls, 13);
+        add(controls, text("Воспроизведение", 15, MUTED, true), 0);
+        timeline = slider(1000);
+        timeline.setContentDescription("Позиция видео");
+        add(controls, timeline, 12);
+        time = text("0:00  /  —", 14, MUTED, false);
+        time.setGravity(Gravity.END);
+        add(controls, time, 1);
+
+        LinearLayout row = new LinearLayout(this);
+        primary = button("Играть", ACCENT, 0xff13251c);
+        stop = button("Стоп", 0xff313a56, TEXT);
+        primary.setOnClickListener(v -> {
+            if (state != null && state.phase == StreamService.PLAYING) command("PAUSE");
+            else if (state != null && state.phase == StreamService.PAUSED) command("RESUME");
+            else if (selected != null) play(0);
+        });
+        stop.setOnClickListener(v -> command("STOP"));
+        row.addView(primary, new LinearLayout.LayoutParams(0, dp(53), 2));
+        LinearLayout.LayoutParams stopSize = new LinearLayout.LayoutParams(0, dp(53), 1);
+        stopSize.leftMargin = dp(10);
+        row.addView(stop, stopSize);
+        add(controls, row, 18);
+        volumeLabel = text("Громкость · 80%", 15, TEXT, true);
+        add(controls, volumeLabel, 21);
+        volume = slider(100);
+        volume.setProgress(80);
+        volume.setContentDescription("Громкость");
+        add(controls, volume, 4);
+
+        timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar bar) { draggingTime = true; }
+            public void onStopTrackingTouch(SeekBar bar) {
+                draggingTime = false;
+                if (state != null && state.duration > 0)
+                    command("SEEK " + state.duration * bar.getProgress() / 1000);
+            }
+            public void onProgressChanged(SeekBar bar, int p, boolean user) {
+                if (user && state != null && state.duration > 0)
+                    showTime(state.duration * p / 1000, state.duration);
+            }
+        });
+        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar bar) { draggingVolume = true; }
+            public void onStopTrackingTouch(SeekBar bar) {
+                draggingVolume = false;
+                command("VOLUME " + bar.getProgress());
+            }
+            public void onProgressChanged(SeekBar bar, int p, boolean user) {
+                volumeLabel.setText("Громкость · " + p + "%");
+            }
+        });
+    }
+
+    private SeekBar slider(int max) {
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max);
+        bar.setMinHeight(dp(44));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        return bar;
+    }
+
+    private void pickFile() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*");
+        picker.addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(picker, PICK);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (state != null && state.phase < StreamService.ENDED) command("STOP");
+        session = null;
+        choose(data.getData(), data.getType());
+        render();
+    }
+
+    private void choose(Uri uri, String hint) {
+        selected = uri;
+        mime = hint;
+        title = "Выбранное видео";
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) title = cursor.getString(0);
+            } catch (RuntimeException ignored) {}
+        } else if ("file".equals(uri.getScheme()) && uri.getLastPathSegment() != null) {
+            title = uri.getLastPathSegment();
+        }
+    }
+
+    private void play(long offset) {
+        session = UUID.randomUUID().toString().replace("-", "");
+        Intent intent = new Intent(this, StreamService.class).setAction(StreamService.PLAY);
+        intent.setData(selected);
+        if ("content".equals(selected.getScheme())) {
+            intent.setClipData(ClipData.newRawUri("video", selected));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        intent.putExtra("id", session).putExtra("title", title).putExtra("mime", mime)
+                .putExtra("position", Math.min(Integer.MAX_VALUE, offset));
+        startForegroundService(intent);
+    }
+
+    private void command(String command) {
+        startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
+                .putExtra("command", command).putExtra("id", session));
+    }
+
+    @Override public void onBackPressed() {
+        if (external && state != null && state.phase < StreamService.ENDED) command("STOP");
+        else super.onBackPressed();
+    }
+
+    private void render() {
+        StreamService.State current = StreamService.current;
+        state = current != null && current.id.equals(session) ? current : null;
+        boolean running = state != null && state.phase < StreamService.ENDED;
+        boolean canControl = running && state.phase != StreamService.CONNECTING;
+        source.setText(title);
+        connection.setText(state == null ? "Подключите очки и включите USB-модем" : state.detail);
+        format.setText(state != null && state.width > 0 && state.height > 0 ?
+                state.width + " × " + state.height : "");
+        format.setVisibility(format.length() == 0 ? View.GONE : View.VISIBLE);
+        primary.setText(state != null && state.phase == StreamService.PLAYING ? "Пауза" :
+                state != null && state.phase == StreamService.PAUSED ? "Продолжить" : "Играть");
+        primary.setEnabled(canControl || (!running && selected != null));
+        stop.setEnabled(running);
+        primary.setAlpha(primary.isEnabled() ? 1f : 0.48f);
+        stop.setAlpha(stop.isEnabled() ? 1f : 0.48f);
+        timeline.setEnabled(canControl && state.duration > 0);
+        volume.setEnabled(canControl);
+        if (!draggingTime && state != null) {
+            timeline.setProgress(state.duration > 0
+                    ? (int)Math.min(1000, state.position * 1000 / state.duration) : 0);
+            showTime(state.position, state.duration);
+        }
+        if (!draggingVolume && state != null) {
+            volume.setProgress(state.volume);
+            volumeLabel.setText("Громкость · " + state.volume + "%");
+        }
+        if (external && state != null && state.phase >= StreamService.ENDED && !isFinishing()) {
+            if (state.phase == StreamService.ERROR)
+                android.widget.Toast.makeText(this, state.detail, android.widget.Toast.LENGTH_LONG).show();
+            String end = state.phase == StreamService.ENDED ? "playback_completion" :
+                    state.phase == StreamService.ERROR ? "error" : "user";
+            Intent result = new Intent("com.mxtech.intent.result.VIEW").putExtra("end_by", end)
+                    .putExtra("position", (int)Math.min(Integer.MAX_VALUE, state.position))
+                    .putExtra("duration", (int)Math.min(Integer.MAX_VALUE, state.duration));
+            setResult(RESULT_OK, result);
+            finish();
+        }
+    }
+
+    private void showTime(long position, long duration) {
+        time.setText(clock(position) + "  /  " + (duration > 0 ? clock(duration) : "—"));
+    }
+
+    private static String clock(long ms) {
+        long sec = Math.max(0, ms) / 1000;
+        return String.format(Locale.ROOT, "%d:%02d", sec / 60, sec % 60);
+    }
+}
