@@ -8,7 +8,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -22,7 +21,9 @@ final class MediaHttp implements AutoCloseable {
         long length();
         String type();
         InputStream open(long offset) throws IOException;
-        default URI redirect() { return null; }
+        default Media resource(String suffix) throws IOException { return suffix.isEmpty() ? this : null; }
+        default boolean relay(String path, String suffix, String method, String range, OutputStream out)
+                throws IOException { return false; }
         @Override default void close() throws IOException {}
     }
 
@@ -101,23 +102,27 @@ final class MediaHttp implements AutoCloseable {
                 if (header.toLowerCase(Locale.ROOT).startsWith("range:"))
                     rangeHeader = header.substring(6).trim();
             }
-            if (!path.equals(request[1])) {
+            if (!path.equals(request[1]) && !request[1].startsWith(path + "/")) {
                 reply(out, "404 Not Found", "");
                 return;
             }
-            URI redirect = media.redirect();
-            if (redirect != null) {
-                reply(out, "302 Found", "Location: " + redirect.toASCIIString() + "\r\n");
+            String suffix = request[1].substring(path.length());
+            if (media.relay(path, suffix, request[0], rangeHeader, out)) return;
+            Media resource;
+            try { resource = media.resource(suffix); }
+            catch (IOException e) { reply(out, "502 Bad Gateway", ""); return; }
+            if (resource == null) {
+                reply(out, "404 Not Found", "");
                 return;
             }
-            long length = media.length();
+            long length = resource.length();
             long[] range = byteRange(rangeHeader, length);
             if (range == null) {
                 reply(out, "416 Range Not Satisfiable", "Content-Range: bytes */" + length + "\r\n");
                 return;
             }
             long count = range[1] - range[0] + 1;
-            String headers = "Accept-Ranges: bytes\r\nContent-Type: " + media.type() +
+            String headers = "Accept-Ranges: bytes\r\nContent-Type: " + resource.type() +
                     "\r\nContent-Length: " + count + "\r\n";
             if (rangeHeader != null)
                 headers += "Content-Range: bytes " + range[0] + "-" + range[1] + "/" + length + "\r\n";
@@ -126,7 +131,7 @@ final class MediaHttp implements AutoCloseable {
                 reply(out, code, headers);
                 return;
             }
-            try (InputStream file = media.open(range[0])) {
+            try (InputStream file = resource.open(range[0])) {
                 reply(out, code, headers);
                 byte[] buffer = new byte[64 * 1024];
                 while (count > 0) {
@@ -164,10 +169,14 @@ final class MediaHttp implements AutoCloseable {
         }
     }
 
-    private static void reply(OutputStream out, String status, String headers) throws IOException {
+    static void reply(OutputStream out, String status, String headers) throws IOException {
         String length = headers.contains("Content-Length:") ? "" : "Content-Length: 0\r\n";
+        headers(out, status, headers + length);
+    }
+
+    static void headers(OutputStream out, String status, String headers) throws IOException {
         out.write(("HTTP/1.1 " + status + "\r\nConnection: close\r\nCache-Control: no-store\r\n"
-                + headers + length + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                + headers + "\r\n").getBytes(StandardCharsets.US_ASCII));
         out.flush();
     }
 

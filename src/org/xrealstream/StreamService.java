@@ -17,6 +17,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import androidx.media3.common.MediaItem;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -45,15 +46,17 @@ public final class StreamService extends Service {
     static final class State {
         final String id, title, detail;
         final int phase, volume, width, height;
+        final int sourceWidth, sourceHeight;
         final long position, duration;
-        final boolean seekable;
+        final boolean seekable, scaled;
 
         State(String id, String title, String detail, int phase, long position, long duration,
-              int volume, int width, int height, boolean seekable) {
+              int volume, int width, int height, boolean seekable, int sourceWidth, int sourceHeight, boolean scaled) {
             this.id = id; this.title = title; this.detail = detail; this.phase = phase;
             this.position = position; this.duration = duration; this.volume = volume;
             this.width = width; this.height = height;
             this.seekable = seekable;
+            this.sourceWidth = sourceWidth; this.sourceHeight = sourceHeight; this.scaled = scaled;
         }
     }
 
@@ -146,7 +149,8 @@ public final class StreamService extends Service {
         Network directNetwork;
         long position, duration;
         int volume = 80, width, height;
-        boolean seekable;
+        int sourceWidth, sourceHeight;
+        boolean seekable, scaled;
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
@@ -172,7 +176,28 @@ public final class StreamService extends Service {
         }
 
         State state(int phase, String text) {
-            return new State(id, title, text, phase, position, duration, volume, width, height, seekable);
+            return new State(id, title, text, phase, position, duration, volume, width, height, seekable,
+                    sourceWidth, sourceHeight, scaled);
+        }
+
+        private MediaHttp.Media prepareMedia() throws IOException, InterruptedException {
+            MediaItem item = VideoFormat.item(uri, mime);
+            VideoFormat source = VideoFormat.probe(StreamService.this, item);
+            if (stop) throw new InterruptedException();
+            if (source == null) return AndroidMedia.open(StreamService.this, uri, mime);
+            sourceWidth = source.width;
+            sourceHeight = source.height;
+            if (!source.needsScaling()) return AndroidMedia.open(StreamService.this, uri, mime);
+            scaled = true;
+            update(this, state(CONNECTING, "Готовлю видео в 1080p на телефоне"));
+            ScaledMedia output = new ScaledMedia(StreamService.this, main, item, source, id);
+            try {
+                output.prime();
+                return output;
+            } catch (IOException | InterruptedException | RuntimeException error) {
+                output.close();
+                throw error;
+            }
         }
 
         void run() {
@@ -180,12 +205,11 @@ public final class StreamService extends Service {
             boolean launched = false;
             boolean terminal = false;
             String failure = "Не удалось открыть источник видео";
-            try (MediaHttp.Media media = AndroidMedia.open(StreamService.this, uri, mime);
+            try (MediaHttp.Media media = prepareMedia();
                  MediaHttp http = new MediaHttp(media, id)) {
                 if (stop) return;
                 update(this, state(CONNECTING, "Ожидаю очки по USB"));
-                failure = needsInternet() ? "Очки не найдены. Включите раздачу по USB или Ethernet" :
-                        "Очки не найдены. Проверьте USB-кабель";
+                failure = "Очки не найдены. Проверьте USB-кабель";
                 findGlasses();
                 if (stop) return;
                 http.allow(glasses);
@@ -233,7 +257,8 @@ public final class StreamService extends Service {
             } catch (IOException | RuntimeException e) {
                 if (!stop && !cancelled) {
                     update(this, state(ERROR, e instanceof SecurityException ?
-                            "Android не разрешил чтение файла" : failure));
+                            "Android не разрешил чтение файла" : scaled && glasses == null ?
+                            "Телефон не смог подготовить видео в 1080p" : failure));
                     if (launched) {
                         try { transact("STOP", ""); } catch (IOException ignored) {}
                     }
@@ -259,7 +284,7 @@ public final class StreamService extends Service {
                     try { socket.receive(packet); } catch (SocketTimeoutException e) { continue; }
                     String hello = new String(buffer, 0, packet.getLength(), StandardCharsets.US_ASCII);
                     boolean direct = hello.equals("XREAL-STREAM/1 direct");
-                    if (direct ? needsInternet() : !hello.equals("XREAL-STREAM/1")) continue;
+                    if (!direct && !hello.equals("XREAL-STREAM/1")) continue;
                     InetAddress local = usbAddress(packet.getAddress());
                     if (local != null) {
                         if (direct) {
@@ -272,14 +297,10 @@ public final class StreamService extends Service {
                         return;
                     }
                 }
-                if (!stop) throw new IOException("Включите USB-модем");
+                if (!stop) throw new IOException("Очки не найдены по USB");
             } finally {
                 discovery = null;
             }
-        }
-
-        private boolean needsInternet() {
-            return "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
         }
 
         private Network networkFor(InetAddress local) {

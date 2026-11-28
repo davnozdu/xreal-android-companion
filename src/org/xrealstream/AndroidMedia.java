@@ -19,12 +19,7 @@ final class AndroidMedia {
             try { remote = URI.create(uri.toString()); }
             catch (IllegalArgumentException e) { throw new IOException("Некорректный URL"); }
             if (remote.getHost() == null) throw new IOException("Некорректный URL");
-            return new MediaHttp.Media() {
-                public long length() { return 0; }
-                public String type() { return "application/octet-stream"; }
-                public InputStream open(long offset) throws IOException { throw new IOException("Redirect"); }
-                public URI redirect() { return remote; }
-            };
+            return new RemoteMedia(remote);
         }
         if (!"content".equals(scheme) && !"file".equals(scheme))
             throw new IOException("Неподдерживаемый источник");

@@ -270,7 +270,13 @@ public final class PlayerActivity extends Activity {
         }
         intent.putExtra("id", session).putExtra("title", title).putExtra("mime", mime)
                 .putExtra("position", Math.min(Integer.MAX_VALUE, offset));
-        startForegroundService(intent);
+        try {
+            startForegroundService(intent);
+        } catch (SecurityException error) {
+            session = null;
+            android.widget.Toast.makeText(this, "Android не разрешил чтение файла",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void command(String command) {
@@ -290,8 +296,18 @@ public final class PlayerActivity extends Activity {
         boolean canControl = running && state.phase != StreamService.CONNECTING;
         source.setText(title);
         connection.setText(state == null ? "Подключите очки по USB" : state.detail);
-        format.setText(state != null && state.width > 0 && state.height > 0 ?
-                state.width + " × " + state.height : "");
+        String dimensions = "";
+        if (state != null) {
+            if (state.scaled) {
+                dimensions = state.sourceWidth + " × " + state.sourceHeight + " → " +
+                        VideoFormat.MAX_WIDTH + " × " + VideoFormat.MAX_HEIGHT;
+            } else if (state.width > 0 && state.height > 0) {
+                dimensions = state.width + " × " + state.height;
+            } else if (state.sourceWidth > 0 && state.sourceHeight > 0) {
+                dimensions = state.sourceWidth + " × " + state.sourceHeight;
+            }
+        }
+        format.setText(dimensions);
         format.setVisibility(format.length() == 0 ? View.GONE : View.VISIBLE);
         primary.setText(state != null && state.phase == StreamService.PLAYING ? "Пауза" :
                 state != null && state.phase == StreamService.PAUSED ? "Продолжить" : "Играть");
