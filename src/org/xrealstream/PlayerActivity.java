@@ -202,7 +202,7 @@ public final class PlayerActivity extends Activity {
             public void onStartTrackingTouch(SeekBar bar) { draggingTime = true; }
             public void onStopTrackingTouch(SeekBar bar) {
                 draggingTime = false;
-                if (state != null && state.duration > 0)
+                if (state != null && state.seekable)
                     command("SEEK " + state.duration * bar.getProgress() / 1000);
             }
             public void onProgressChanged(SeekBar bar, int p, boolean user) {
@@ -299,7 +299,7 @@ public final class PlayerActivity extends Activity {
         stop.setEnabled(running);
         primary.setAlpha(primary.isEnabled() ? 1f : 0.48f);
         stop.setAlpha(stop.isEnabled() ? 1f : 0.48f);
-        timeline.setEnabled(canControl && state.duration > 0);
+        timeline.setEnabled(canControl && state.seekable);
         volume.setEnabled(canControl);
         if (!draggingTime && state != null) {
             timeline.setProgress(state.duration > 0

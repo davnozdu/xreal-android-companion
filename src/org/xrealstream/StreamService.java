@@ -42,12 +42,14 @@ public final class StreamService extends Service {
         final String id, title, detail;
         final int phase, volume, width, height;
         final long position, duration;
+        final boolean seekable;
 
         State(String id, String title, String detail, int phase, long position, long duration,
-              int volume, int width, int height) {
+              int volume, int width, int height, boolean seekable) {
             this.id = id; this.title = title; this.detail = detail; this.phase = phase;
             this.position = position; this.duration = duration; this.volume = volume;
             this.width = width; this.height = height;
+            this.seekable = seekable;
         }
     }
 
@@ -132,6 +134,7 @@ public final class StreamService extends Service {
         InetAddress phone;
         long position, duration;
         int volume = 80, width, height;
+        boolean seekable;
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
@@ -157,7 +160,7 @@ public final class StreamService extends Service {
         }
 
         State state(int phase, String text) {
-            return new State(id, title, text, phase, position, duration, volume, width, height);
+            return new State(id, title, text, phase, position, duration, volume, width, height, seekable);
         }
 
         void run() {
@@ -276,7 +279,7 @@ public final class StreamService extends Service {
 
         private int acceptStatus(String reply) throws IOException {
             String[] fields = reply.split(" ");
-            if (fields.length != 7) throw new IOException("Control version");
+            if (fields.length != 7 && fields.length != 8) throw new IOException("Control version");
             try {
                 int phase = Integer.parseInt(fields[1]);
                 position = Long.parseLong(fields[2]);
@@ -284,6 +287,7 @@ public final class StreamService extends Service {
                 volume = Integer.parseInt(fields[4]);
                 width = Integer.parseInt(fields[5]);
                 height = Integer.parseInt(fields[6]);
+                seekable = fields.length == 8 ? "1".equals(fields[7]) : duration > 0;
                 String[] labels = {"Запускаю видео на очках", "Воспроизводится в очках",
                         "Пауза", "Видео закончилось", "Воспроизведение остановлено",
                         "Не удалось воспроизвести видео"};
