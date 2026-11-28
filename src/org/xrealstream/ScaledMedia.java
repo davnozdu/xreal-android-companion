@@ -6,10 +6,13 @@ import android.os.Handler;
 import android.util.Log;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.util.Clock;
 import androidx.media3.effect.FrameDropEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.DefaultAssetLoaderFactory;
 import androidx.media3.transformer.DefaultDecoderFactory;
@@ -52,21 +55,25 @@ final class ScaledMedia implements MediaHttp.Media {
     private final Handler main;
     private final MediaItem item;
     private final VideoFormat format;
+    private final TrackGroup audioTrack;
     private final File directory;
     private final int parts;
     private final byte[] playlist;
     private final ExecutorService encoder = Executors.newSingleThreadExecutor();
     private final Map<Integer, CompletableFuture<Part>> cache = new LinkedHashMap<>(16, 0.75f, true);
     private volatile boolean closed;
+    private volatile boolean paused;
     private Transformer current;
 
-    ScaledMedia(Context context, Handler main, MediaItem item, VideoFormat format, String id) throws IOException {
+    ScaledMedia(Context context, Handler main, MediaItem item, VideoFormat format, String id, int track)
+            throws IOException {
         if (format.durationMs <= 0 || format.durationMs > Integer.MAX_VALUE)
             throw new IOException("Duration unavailable");
         this.context = context;
         this.main = main;
         this.item = item;
         this.format = format;
+        audioTrack = track > 0 ? format.audioTracks.get(track - 1) : null;
         directory = Files.createTempDirectory(context.getCacheDir().toPath(), "xreal-transcode-").toFile();
         parts = (int)((format.durationMs + PART_MS - 1) / PART_MS);
         String root = "/media/" + id;
@@ -85,6 +92,8 @@ final class ScaledMedia implements MediaHttp.Media {
         await(prepare(0));
     }
 
+    void setPaused(boolean paused) { this.paused = paused; }
+
     private long partDuration(int index) { return Math.min(PART_MS, format.durationMs - (long)index * PART_MS); }
 
     public long length() { return playlist.length; }
@@ -102,7 +111,7 @@ final class ScaledMedia implements MediaHttp.Media {
         try {
             Part part = await(prepare(index));
             boolean init = match.group(1).equals("init");
-            if (!init && index + 1 < parts) prepare(index + 1);
+            if (!paused && !init && index + 1 < parts) prepare(index + 1);
             return part.bytes(init);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
@@ -177,11 +186,17 @@ final class ScaledMedia implements MediaHttp.Media {
                         return available.stream().filter(codec -> codec.hardwareAccelerated)
                                 .collect(ImmutableList.toImmutableList());
                     }).build();
+            DefaultAssetLoaderFactory assets = new DefaultAssetLoaderFactory(context, decoders, Clock.DEFAULT,
+                    new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context),
+                    new androidx.media3.datasource.DataSourceBitmapLoader(context), selectorContext -> {
+                        DefaultTrackSelector selector = new DefaultTrackSelector(selectorContext);
+                        if (audioTrack != null) selector.setParameters(selector.buildUponParameters()
+                                .setOverrideForType(new TrackSelectionOverride(audioTrack, 0)));
+                        return selector;
+                    });
             current = new Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC).setEncoderFactory(encoders)
-                    .setAssetLoaderFactory(new DefaultAssetLoaderFactory(context, decoders, Clock.DEFAULT,
-                            new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context),
-                            new androidx.media3.datasource.DataSourceBitmapLoader(context)))
+                    .setAssetLoaderFactory(assets)
                     .setMuxerFactory(new InAppFragmentedMp4Muxer.Factory(2000)).addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition composition, ExportResult result) {
                             current = null;

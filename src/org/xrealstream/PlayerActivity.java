@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -32,13 +33,14 @@ public final class PlayerActivity extends Activity {
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
-    private Button primary, stop;
+    private Button primary, stop, audioTracks, phoneButtons;
     private SeekBar timeline, volume;
     private StreamService.State state;
+    private StreamService.State rendered;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            render();
-            ui.postDelayed(this, 300);
+            if (StreamService.current != rendered) render();
+            ui.postDelayed(this, 500);
         }
     };
 
@@ -53,27 +55,35 @@ public final class PlayerActivity extends Activity {
             mime = saved.getString("mime");
             session = saved.getString("session");
             external = saved.getBoolean("external");
-        } else {
-            Intent intent = getIntent();
-            Uri media = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
-            if (Intent.ACTION_SEND.equals(intent.getAction())) {
-                media = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-                if (media == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0)
-                    media = intent.getClipData().getItemAt(0).getUri();
-            }
-            if (media != null) {
-                external = intent.getBooleanExtra("return_result", false);
-                choose(media, intent.getType());
-                String supplied = intent.getStringExtra("title");
-                if (supplied != null && !supplied.trim().isEmpty()) title = supplied;
-                Object offset = intent.getExtras() == null ? null : intent.getExtras().get("position");
-                play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
-            } else if (StreamService.current != null && StreamService.current.phase < StreamService.ENDED) {
-                session = StreamService.current.id;
-                title = StreamService.current.title;
-            }
-        }
+        } else openIntent(getIntent());
         render();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openIntent(intent);
+        render();
+    }
+
+    private void openIntent(Intent intent) {
+        Uri media = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            media = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (media == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0)
+                media = intent.getClipData().getItemAt(0).getUri();
+        }
+        if (media != null) {
+            external = intent.getBooleanExtra("return_result", false);
+            choose(media, intent.getType());
+            String supplied = intent.getStringExtra("title");
+            if (supplied != null && !supplied.trim().isEmpty()) title = supplied;
+            Object offset = intent.getExtras() == null ? null : intent.getExtras().get("position");
+            play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
+        } else if (StreamService.current != null && StreamService.current.phase < StreamService.ENDED) {
+            session = StreamService.current.id;
+            title = StreamService.current.title;
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -197,6 +207,14 @@ public final class PlayerActivity extends Activity {
         volume.setProgress(80);
         volume.setContentDescription("Громкость");
         add(controls, volume, 4);
+        audioTracks = button("Аудиодорожка", 0xff313a56, TEXT);
+        audioTracks.setVisibility(View.GONE);
+        audioTracks.setOnClickListener(v -> chooseAudioTrack());
+        add(controls, audioTracks, 12);
+        phoneButtons = button("", 0xff313a56, TEXT);
+        phoneButtons.setOnClickListener(v -> choosePhoneButtons());
+        add(controls, phoneButtons, 12);
+        updatePhoneButtonsLabel();
 
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar bar) { draggingTime = true; }
@@ -284,6 +302,59 @@ public final class PlayerActivity extends Activity {
                 .putExtra("command", command).putExtra("id", session));
     }
 
+    private void updatePhoneButtonsLabel() {
+        phoneButtons.setText("Кнопки телефона · " + (StreamService.phoneButtonsSeek(this)
+                ? "Перемотка ±10 с" : "Громкость"));
+    }
+
+    private void choosePhoneButtons() {
+        String[] labels = {"Громкость", "Перемотка ±10 с"};
+        new android.app.AlertDialog.Builder(this).setTitle("Кнопки громкости телефона")
+                .setSingleChoiceItems(labels, StreamService.phoneButtonsSeek(this) ? 1 : 0, (dialog, which) -> {
+                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(StreamService.PHONE_BUTTONS_SEEK, which == 1).apply();
+                    updatePhoneButtonsLabel();
+                    dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        StreamService.State playing = StreamService.current;
+        if (playing != null && playing.id.equals(session) &&
+                (playing.phase == StreamService.PLAYING || playing.phase == StreamService.PAUSED) &&
+                (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN &&
+                    (event.getRepeatCount() == 0 || !StreamService.phoneButtonsSeek(this))) {
+                startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
+                        .putExtra("id", session)
+                        .putExtra("volumeKey", code == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1));
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void chooseAudioTrack() {
+        StreamService.State playing = state;
+        if (playing == null || !playing.seekable) return;
+        String[] labels = new String[playing.audioTracks.size() + 1];
+        labels[0] = "По умолчанию";
+        int checked = 0;
+        for (int i = 0; i < playing.audioTracks.size(); i++) {
+            StreamService.AudioTrack audio = playing.audioTracks.get(i);
+            labels[i + 1] = audio.label;
+            if (audio.ordinal == playing.audioTrack) checked = i + 1;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Аудиодорожка")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    int ordinal = which == 0 ? 0 : playing.audioTracks.get(which - 1).ordinal;
+                    startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
+                            .putExtra("id", playing.id).putExtra("audioTrack", ordinal));
+                    dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
+    }
+
     @Override public void onBackPressed() {
         if (external && state != null && state.phase < StreamService.ENDED) command("STOP");
         else super.onBackPressed();
@@ -291,6 +362,7 @@ public final class PlayerActivity extends Activity {
 
     private void render() {
         StreamService.State current = StreamService.current;
+        rendered = current;
         state = current != null && current.id.equals(session) ? current : null;
         boolean running = state != null && state.phase < StreamService.ENDED;
         boolean canControl = running && state.phase != StreamService.CONNECTING;
@@ -298,9 +370,10 @@ public final class PlayerActivity extends Activity {
         connection.setText(state == null ? "Подключите очки по USB" : state.detail);
         String dimensions = "";
         if (state != null) {
-            if (state.scaled) {
+            if (state.sourceWidth > 0 && state.width > 0 &&
+                    (state.sourceWidth != state.width || state.sourceHeight != state.height)) {
                 dimensions = state.sourceWidth + " × " + state.sourceHeight + " → " +
-                        VideoFormat.MAX_WIDTH + " × " + VideoFormat.MAX_HEIGHT;
+                        state.width + " × " + state.height;
             } else if (state.width > 0 && state.height > 0) {
                 dimensions = state.width + " × " + state.height;
             } else if (state.sourceWidth > 0 && state.sourceHeight > 0) {
@@ -317,6 +390,16 @@ public final class PlayerActivity extends Activity {
         stop.setAlpha(stop.isEnabled() ? 1f : 0.48f);
         timeline.setEnabled(canControl && state.seekable);
         volume.setEnabled(canControl);
+        boolean multipleTracks = running && state.audioTracks.size() > 1;
+        audioTracks.setVisibility(multipleTracks ? View.VISIBLE : View.GONE);
+        audioTracks.setEnabled(canControl && state.seekable);
+        if (multipleTracks) {
+            String trackName = "По умолчанию";
+            for (StreamService.AudioTrack audio : state.audioTracks) {
+                if (audio.ordinal == state.audioTrack) trackName = audio.label;
+            }
+            audioTracks.setText("Аудиодорожка · " + trackName);
+        }
         if (!draggingTime && state != null) {
             timeline.setProgress(state.duration > 0
                     ? (int)Math.min(1000, state.position * 1000 / state.duration) : 0);
