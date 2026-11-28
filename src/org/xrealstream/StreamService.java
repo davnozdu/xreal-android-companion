@@ -7,6 +7,9 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -132,6 +135,7 @@ public final class StreamService extends Service {
         volatile Socket control;
         volatile InetAddress glasses;
         InetAddress phone;
+        Network directNetwork;
         long position, duration;
         int volume = 80, width, height;
         boolean seekable;
@@ -172,7 +176,8 @@ public final class StreamService extends Service {
                  MediaHttp http = new MediaHttp(media, id)) {
                 if (stop) return;
                 update(this, state(CONNECTING, "Ожидаю очки по USB"));
-                failure = "Очки не найдены. Проверьте кабель и USB-модем";
+                failure = needsInternet() ? "Очки не найдены. Включите раздачу по USB или Ethernet" :
+                        "Очки не найдены. Проверьте USB-кабель";
                 findGlasses();
                 if (stop) return;
                 http.allow(glasses);
@@ -245,9 +250,15 @@ public final class StreamService extends Service {
                     DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                     try { socket.receive(packet); } catch (SocketTimeoutException e) { continue; }
                     String hello = new String(buffer, 0, packet.getLength(), StandardCharsets.US_ASCII);
-                    if (!hello.equals("XREAL-STREAM/1")) continue;
+                    boolean direct = hello.equals("XREAL-STREAM/1 direct");
+                    if (direct ? needsInternet() : !hello.equals("XREAL-STREAM/1")) continue;
                     InetAddress local = usbAddress(packet.getAddress());
                     if (local != null) {
+                        if (direct) {
+                            if (!local.isLinkLocalAddress() || !packet.getAddress().isLinkLocalAddress()) continue;
+                            directNetwork = networkFor(local);
+                            if (directNetwork == null) continue;
+                        }
                         glasses = packet.getAddress();
                         phone = local;
                         return;
@@ -259,9 +270,24 @@ public final class StreamService extends Service {
             }
         }
 
+        private boolean needsInternet() {
+            return "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+        }
+
+        private Network networkFor(InetAddress local) {
+            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+            for (Network candidate : connectivity.getAllNetworks()) {
+                LinkProperties link = connectivity.getLinkProperties(candidate);
+                if (link != null && link.getLinkAddresses().stream().anyMatch(a -> a.getAddress().equals(local)))
+                    return candidate;
+            }
+            return null;
+        }
+
         private String transact(String operation, String argument) throws IOException {
             try (Socket socket = new Socket()) {
                 control = socket;
+                if (directNetwork != null) directNetwork.bindSocket(socket);
                 socket.bind(new InetSocketAddress(phone, 0));
                 socket.connect(new InetSocketAddress(glasses, 8764), 1500);
                 socket.setSoTimeout(1500);

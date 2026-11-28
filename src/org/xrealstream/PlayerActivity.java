@@ -152,7 +152,7 @@ public final class PlayerActivity extends Activity {
         setContentView(scroll);
 
         add(column, text("XREAL Stream", 32, TEXT, true), 0);
-        connection = text("Включите USB-модем и подключите очки", 15, MUTED, false);
+        connection = text("Подключите очки по USB", 15, MUTED, false);
         add(column, connection, 5);
 
         LinearLayout media = card();
@@ -289,7 +289,7 @@ public final class PlayerActivity extends Activity {
         boolean running = state != null && state.phase < StreamService.ENDED;
         boolean canControl = running && state.phase != StreamService.CONNECTING;
         source.setText(title);
-        connection.setText(state == null ? "Подключите очки и включите USB-модем" : state.detail);
+        connection.setText(state == null ? "Подключите очки по USB" : state.detail);
         format.setText(state != null && state.width > 0 && state.height > 0 ?
                 state.width + " × " + state.height : "");
         format.setVisibility(format.length() == 0 ? View.GONE : View.VISIBLE);
