@@ -7,6 +7,7 @@ import android.util.Log;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
+import androidx.media3.effect.FrameDropEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.transformer.Composition;
@@ -30,6 +31,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -44,7 +46,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class ScaledMedia implements MediaHttp.Media {
-    private static final int PART_MS = 6000, CACHE_PARTS = 8;
+    private static final int PART_MS = 6000, CACHE_PARTS = 8, MAX_OUTPUT_FPS = 30;
     private static final Pattern PART_PATH = Pattern.compile("/(init|part)-(\\d{1,8})\\.(?:mp4|m4s)");
     private final Context context;
     private final Handler main;
@@ -134,15 +136,15 @@ final class ScaledMedia implements MediaHttp.Media {
         main.post(() -> startExport(index, file, export));
         try {
             ExportResult encoded = export.get();
-            if (!MimeTypes.VIDEO_H264.equals(encoded.videoMimeType) || encoded.width != VideoFormat.MAX_WIDTH ||
-                    encoded.height != VideoFormat.MAX_HEIGHT)
+            if (!MimeTypes.VIDEO_H264.equals(encoded.videoMimeType) || encoded.width != format.outputWidth() ||
+                    encoded.height != format.outputHeight())
                 throw new IOException("Unexpected transcoder output");
             long initSize = FragmentTimeline.writeHlsFragments(file, (long)index * PART_MS);
-            Log.i("XrealStream", "Prepared 1080p segment " + index + " (" + file.length() + " bytes)");
+            Log.i("XrealStream", "Prepared H.264 segment " + index + " at " + encoded.width + "x" + encoded.height);
             result.complete(new Part(file, initSize));
             trimCache();
         } catch (IOException | InterruptedException | ExecutionException error) {
-            if (!closed) Log.w("XrealStream", "1080p export failed for part " + index, error);
+            if (!closed) Log.w("XrealStream", "H.264 export failed for part " + index, error);
             file.delete();
             result.completeExceptionally(error);
             synchronized (this) { cache.remove(index, result); }
@@ -156,8 +158,9 @@ final class ScaledMedia implements MediaHttp.Media {
             MediaItem clip = item.buildUpon().setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(start).setEndPositionMs(start + partDuration(index)).build()).build();
             EditedMediaItem edited = new EditedMediaItem.Builder(clip).setEffects(new Effects(Collections.emptyList(),
-                    Collections.singletonList(Presentation.createForWidthAndHeight(VideoFormat.MAX_WIDTH,
-                            VideoFormat.MAX_HEIGHT, Presentation.LAYOUT_SCALE_TO_FIT)))).build();
+                    Arrays.asList(FrameDropEffect.createDefaultFrameDropEffect(MAX_OUTPUT_FPS),
+                            Presentation.createForWidthAndHeight(format.outputWidth(), format.outputHeight(),
+                                    Presentation.LAYOUT_SCALE_TO_FIT)))).build();
             Composition.Builder composition = new Composition.Builder(new EditedMediaItemSequence.Builder(edited).build());
             if (format.hdr) composition.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
             DefaultEncoderFactory encoders = new DefaultEncoderFactory.Builder(context).setEnableFallback(false)

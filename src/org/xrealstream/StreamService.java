@@ -150,7 +150,7 @@ public final class StreamService extends Service {
         long position, duration;
         int volume = 80, width, height;
         int sourceWidth, sourceHeight;
-        boolean seekable, scaled;
+        boolean seekable, scaled, transcoding;
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
@@ -187,15 +187,21 @@ public final class StreamService extends Service {
             if (source == null) return AndroidMedia.open(StreamService.this, uri, mime);
             sourceWidth = source.width;
             sourceHeight = source.height;
-            if (!source.needsScaling()) return AndroidMedia.open(StreamService.this, uri, mime);
-            scaled = true;
-            update(this, state(CONNECTING, "Готовлю видео в 1080p на телефоне"));
+            if (!source.needsTranscoding()) return AndroidMedia.open(StreamService.this, uri, mime);
+            scaled = source.needsScaling();
+            transcoding = true;
+            update(this, state(CONNECTING, scaled ? "Готовлю видео в 1080p на телефоне" :
+                    "Готовлю аппаратно совместимый H.264"));
             ScaledMedia output = new ScaledMedia(StreamService.this, main, item, source, id);
             try {
                 output.prime();
                 return output;
             } catch (IOException | InterruptedException | RuntimeException error) {
                 output.close();
+                if (!scaled && !stop && !(error instanceof InterruptedException)) {
+                    transcoding = false;
+                    return AndroidMedia.open(StreamService.this, uri, mime);
+                }
                 throw error;
             }
         }
@@ -257,8 +263,8 @@ public final class StreamService extends Service {
             } catch (IOException | RuntimeException e) {
                 if (!stop && !cancelled) {
                     update(this, state(ERROR, e instanceof SecurityException ?
-                            "Android не разрешил чтение файла" : scaled && glasses == null ?
-                            "Телефон не смог подготовить видео в 1080p" : failure));
+                            "Android не разрешил чтение файла" : transcoding && glasses == null ?
+                            "Телефон не смог подготовить поток H.264" : failure));
                     if (launched) {
                         try { transact("STOP", ""); } catch (IOException ignored) {}
                     }
