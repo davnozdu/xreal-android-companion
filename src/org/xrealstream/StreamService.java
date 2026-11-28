@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -60,6 +61,7 @@ public final class StreamService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Session active;
+    private PowerManager.WakeLock playbackWakeLock;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -83,6 +85,11 @@ public final class StreamService extends Service {
         if (Build.VERSION.SDK_INT >= 29)
             startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         else startForeground(1, notification);
+        if (playbackWakeLock == null) {
+            PowerManager power = getSystemService(PowerManager.class);
+            playbackWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XREAL Stream:USB playback");
+        }
+        if (!playbackWakeLock.isHeld()) playbackWakeLock.acquire();
         worker.submit(session::run);
         return START_NOT_STICKY;
     }
@@ -121,6 +128,7 @@ public final class StreamService extends Service {
     @Override public void onDestroy() {
         if (active != null) active.cancel();
         worker.shutdownNow();
+        if (playbackWakeLock != null && playbackWakeLock.isHeld()) playbackWakeLock.release();
         super.onDestroy();
     }
 
