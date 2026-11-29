@@ -8,6 +8,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <!-- StreamTube передаёт нам воспроизведение явно; без <queries> пакет вызывающего
+         не виден на Android 11+, проверка подписи падает и handshake не срабатывает. -->
+    <queries>
+        <package android:name="org.smarttube.phone.xreal" />
+        <package android:name="org.smarttube.phone.xreal.beta" />
+    </queries>
     <application android:label="XREAL Stream" android:allowBackup="false"
                  android:icon="@drawable/ic_stream"
                  android:theme="@android:style/Theme.Material.NoActionBar"

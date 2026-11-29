@@ -16,7 +16,10 @@ public final class BackgroundPlaybackActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (STREAMTUBE.equals(getCallingPackage()) && trustedCaller()) {
+        boolean trusted = STREAMTUBE.equals(getCallingPackage()) && trustedCaller();
+        android.util.Log.i("XrealStream", "handoff from " + getCallingPackage()
+                + (trusted ? ": granted" : ": rejected"));
+        if (trusted) {
             int flags = PendingIntent.FLAG_UPDATE_CURRENT |
                     (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             PendingIntent play = PendingIntent.getForegroundService(this, 0,
