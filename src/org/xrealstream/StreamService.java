@@ -60,7 +60,9 @@ public final class StreamService extends Service {
     static final String PREFS = "controls", PHONE_BUTTONS_SEEK = "phone_buttons_seek";
     static final int CONNECTING = 0, PLAYING = 1, PAUSED = 2, ENDED = 3, STOPPED = 4, ERROR = 5;
     static final String VIDEO_LIST = "video_list";
-    static final String AUDIO_MODE = "audio_mode";
+    // Ключ переименован: сохранённый в прежних версиях режим 0 («звук в очках»
+    // через WAV-клипы) больше не должен перебивать нативный вывод через Android.
+    static final String AUDIO_MODE = "audio_mode_native";
     static final int AUDIO_MODE_SUPPORTED = 0x100, WAITING_OLED = 0x200;
     private static final String CHANNEL = "xreal.playback";
 
