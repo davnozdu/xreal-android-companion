@@ -636,15 +636,17 @@ public final class StreamService extends Service {
 
         private MediaHttp.Media prepareMedia() throws IOException, InterruptedException {
             if (conversion == null) return AndroidMedia.open(StreamService.this, uri, mime);
-            update(this, state(CONNECTING, "SCALE".equals(conversion)
-                    ? "Готовлю видео в 1080p на телефоне" : "Преобразую кодек в H.264"));
+            boolean smaller = "SMALLER".equals(conversion);
+            String detail = smaller ? "Готовлю видео в 1024 × 576 для декодера очков"
+                    : "SCALE".equals(conversion) ? "Готовлю видео в 1080p на телефоне" : "Преобразую кодек в H.264";
+            update(this, state(CONNECTING, detail));
             MediaItem item = VideoFormat.item(uri, mime);
             VideoFormat format = VideoFormat.probe(StreamService.this, item);
             if (stop) throw new InterruptedException();
             if (format == null) throw new IOException("Video format");
             sourceWidth = format.width;
             sourceHeight = format.height;
-            ScaledMedia media = new ScaledMedia(StreamService.this, main, item, format, wireId, 0);
+            ScaledMedia media = new ScaledMedia(StreamService.this, main, item, format, wireId, smaller);
             try {
                 media.prime();
                 return media;
@@ -773,9 +775,10 @@ public final class StreamService extends Service {
                             terminal = true;
                             return reopenAfterPause();
                         }
-                        if (conversion == null && reply.startsWith("OK " + ERROR + " ")) {
+                        if (!"SMALLER".equals(conversion) && reply.startsWith("OK " + ERROR + " ")) {
                             String retry = transact("RETRY", "");
-                            if ("RETRY SCALE".equals(retry) || "RETRY CODEC".equals(retry)) {
+                            if ("RETRY SMALLER".equals(retry) || conversion == null &&
+                                    ("RETRY SCALE".equals(retry) || "RETRY CODEC".equals(retry))) {
                                 terminal = true;
                                 return retry.substring("RETRY ".length());
                             }
