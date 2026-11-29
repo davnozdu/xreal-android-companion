@@ -36,7 +36,7 @@ public final class PlayerActivity extends Activity {
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
-    private Button primary, stop, audioTracks, phoneButtons, audioOutput, audioGain, defaultTrack, previousEpisode, nextEpisode;
+    private Button primary, stop, audioTracks, phoneButtons, audioOutput, audioGain, previousEpisode, nextEpisode;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
     private StreamService.State state;
@@ -239,9 +239,6 @@ public final class PlayerActivity extends Activity {
         volume.setProgress(80);
         volume.setContentDescription("Громкость");
         add(controls, volume, 4);
-        defaultTrack = button("", 0xff313a56, TEXT);
-        defaultTrack.setOnClickListener(v -> chooseDefaultTrack());
-        add(controls, defaultTrack, 12);
         audioTracks = button("Аудиодорожка", 0xff313a56, TEXT);
         audioTracks.setVisibility(View.GONE);
         audioTracks.setOnClickListener(v -> chooseAudioTrack());
@@ -394,10 +391,6 @@ public final class PlayerActivity extends Activity {
         audioOutput.setText("Звук · " + ((mode & 1) == 0 ? "Очки" : "Телефон / Bluetooth"));
         int gain = mode >> 1;
         audioGain.setText("Усиление · " + (gain == 0 ? "Выкл." : "+" + (gain * 6) + " дБ"));
-        String policy = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE)
-                .getString(StreamService.AUDIO_LANG_POLICY, "ru");
-        defaultTrack.setText("Дорожка · " + ("system".equals(policy) ? "язык системы"
-                : "en".equals(policy) ? "английская" : "русская"));
     }
 
     private void updatePhoneButtonsLabel() {
@@ -431,27 +424,6 @@ public final class PlayerActivity extends Activity {
             return true;
         }
         return super.dispatchKeyEvent(event);
-    }
-
-    private void chooseDefaultTrack() {
-        String[] keys = {"ru", "system", "en"};
-        String[] labels = {"Русская, если есть", "Язык системы", "Английская, если есть"};
-        String current = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE)
-                .getString(StreamService.AUDIO_LANG_POLICY, "ru");
-        int checked = 0;
-        for (int i = 0; i < keys.length; i++) if (keys[i].equals(current)) checked = i;
-        new android.app.AlertDialog.Builder(this).setTitle("Дорожка по умолчанию")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
-                            .putString(StreamService.AUDIO_LANG_POLICY, keys[which]).apply();
-                    StreamService.State playing = state;
-                    if (playing != null && playing.phase < StreamService.ENDED) {
-                        startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
-                                .putExtra("id", playing.id).putExtra("audioTrack", 0));
-                    }
-                    updateAudioLabels();
-                    dialog.dismiss();
-                }).setNegativeButton("Отмена", null).show();
     }
 
     private void chooseAudioTrack() {

@@ -63,9 +63,7 @@ public final class StreamService extends Service {
     // Ключ переименован: сохранённый в прежних версиях режим 0 («звук в очках»
     // через WAV-клипы) больше не должен перебивать нативный вывод через Android.
     static final String AUDIO_MODE = "audio_mode_native";
-    static final String AUDIO_LANG = "audio_lang";
-    // "ru" (по умолчанию) | "system" | "en"
-    static final String AUDIO_LANG_POLICY = "audio_lang_policy";
+
     static final int AUDIO_MODE_SUPPORTED = 0x100, WAITING_OLED = 0x200;
     // Бит 0 — звук воспроизводит телефон (и отдаёт его в USB-гарнитуру очков),
     // биты 1-2 — усиление.
@@ -167,27 +165,6 @@ public final class StreamService extends Service {
     private MediaSession mediaSession;
     private VolumeProvider remoteVolume;
     private PhoneAudio phoneAudio;
-
-    /** Языки аудиодорожек в порядке предпочтения: выбранный вручную, затем системные. */
-    static String[] audioLanguages(Context context) {
-        java.util.LinkedHashSet<String> languages = new java.util.LinkedHashSet<>();
-        String policy = context.getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getString(AUDIO_LANG_POLICY, "ru");
-        if ("en".equals(policy)) {
-            languages.add("en");
-            languages.add("ru");
-        } else if (!"system".equals(policy)) {
-            languages.add("ru");
-            languages.add("en");
-        }
-        String saved = context.getSharedPreferences(PREFS, MODE_PRIVATE).getString(AUDIO_LANG, null);
-        if (saved != null && !saved.isEmpty() && !"und".equals(saved)) languages.add(saved);
-        for (String tag : context.getResources().getConfiguration().getLocales().toLanguageTags().split(",")) {
-            if (!tag.isEmpty()) languages.add(tag);
-        }
-        languages.add("und");
-        return languages.toArray(new String[0]);
-    }
 
     static int audioMode(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE).getInt(AUDIO_MODE, 1);
@@ -379,8 +356,7 @@ public final class StreamService extends Service {
         }
         if (session.phoneAudioFailed) return;
         if (phoneAudio == null) {
-            phoneAudio = new PhoneAudio(this, item, state.audioTrack, state.position,
-                    audioLanguages(this), () -> main.post(() -> {
+            phoneAudio = new PhoneAudio(this, item, state.audioTrack, state.position, () -> main.post(() -> {
                 if (active != session || current == null || !current.phoneOutput || session.phoneAudioFailed)
                     return;
                 session.phoneAudioFailed = true;
@@ -541,12 +517,6 @@ public final class StreamService extends Service {
             conversion = previous.conversion;
             audioTracks = state.audioTracks;
             audioTrack = track;
-            if (track > 0 && track <= state.audioTracks.size()) {
-                // Запоминаем язык выбранной дорожки: по умолчанию контейнер отдаёт
-                // первую, и она часто без звука или на чужом языке.
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(AUDIO_LANG, state.audioTracks.get(track - 1).language).apply();
-            }
             startPaused = state.phase == PAUSED;
             startAudioMode = state.audioFlags & 7;
         }

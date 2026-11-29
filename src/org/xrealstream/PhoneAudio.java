@@ -35,23 +35,20 @@ final class PhoneAudio implements Player.Listener {
      */
     private static final String TAG = "XSPA";
 
-    PhoneAudio(Context context, MediaItem item, int track, long position,
-               String[] preferredLanguages, Runnable onError) {
+    PhoneAudio(Context context, MediaItem item, int track, long position, Runnable onError) {
         this.context = context;
         this.track = track;
         this.onError = onError;
-        trackReady = track == 0;
+        trackReady = false;
         player = new ExoPlayer.Builder(context).build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
-                .setPreferredAudioLanguages(preferredLanguages)
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
         player.addListener(this);
         player.setMediaItem(item, Math.max(0, position));
         player.prepare();
-        Log.i(TAG, "init track=" + track + " ready=" + trackReady + " langs="
-                + String.join(",", preferredLanguages) + " position=" + position
+        Log.i(TAG, "init track=" + track + " ready=" + trackReady + " position=" + position
                 + " uri=" + item.localConfiguration.uri);
     }
 
@@ -91,28 +88,39 @@ final class PhoneAudio implements Player.Listener {
         }
         if (tracks.isEmpty() || trackReady) return;
         Log.i(TAG, "tracks changed, want=" + track);
-        int ordinal = 0;
-        for (Tracks.Group group : tracks.getGroups()) {
-            if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
-            ordinal++;
-            Log.i(TAG, "audio group " + ordinal + " of " + group.length + " supported=" + group.isTrackSupported(0));
-            if (ordinal != track) continue;
-            for (int i = 0; i < group.length; i++) {
-                if (!group.isTrackSupported(i)) continue;
-                select(group, i);
-                return;
+        if (track > 0) {
+            int ordinal = 0;
+            for (Tracks.Group group : tracks.getGroups()) {
+                if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+                ordinal++;
+                if (ordinal != track) continue;
+                for (int i = 0; i < group.length; i++) {
+                    if (!group.isTrackSupported(i)) continue;
+                    select(group, i);
+                    return;
+                }
+                break;
             }
-            break;
         }
-        // Нужной дорожки не нашлось — берём первую доступную, чтобы не остаться без звука.
+        // По умолчанию (и если выбранной дорожки нет) играем первую доступную:
+        // контейнерная «дорожка по умолчанию» иногда оказывается пустой.
+        boolean anyAudio = false;
         for (Tracks.Group group : tracks.getGroups()) {
             if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+            anyAudio = true;
             for (int i = 0; i < group.length; i++) {
                 if (!group.isTrackSupported(i)) continue;
-                Log.i(TAG, "fallback to the first supported audio track");
+                Log.i(TAG, "first supported audio track, index " + i);
                 select(group, i);
                 return;
             }
+        }
+        if (!anyAudio) {
+            // Видео без звука — играем молча, это не ошибка.
+            Log.i(TAG, "no audio tracks in the stream");
+            trackReady = true;
+            play(playing);
+            return;
         }
         Log.i(TAG, "no supported audio track at all");
         onError.run();
