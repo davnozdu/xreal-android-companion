@@ -6,6 +6,8 @@ import android.os.Handler;
 import android.util.Log;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.util.Clock;
 import androidx.media3.effect.FrameDropEffect;
 import androidx.media3.effect.Presentation;
@@ -53,7 +55,7 @@ final class ScaledMedia implements MediaHttp.Media {
     private final Handler main;
     private final MediaItem item;
     private final VideoFormat format;
-    private final int outputWidth, outputHeight;
+    private final TrackGroup audioTrack;
     private final File directory;
     private final int parts;
     private final byte[] playlist;
@@ -63,7 +65,7 @@ final class ScaledMedia implements MediaHttp.Media {
     private volatile boolean paused;
     private Transformer current;
 
-    ScaledMedia(Context context, Handler main, MediaItem item, VideoFormat format, String id, boolean smaller)
+    ScaledMedia(Context context, Handler main, MediaItem item, VideoFormat format, String id, int track)
             throws IOException {
         if (format.durationMs <= 0 || format.durationMs > Integer.MAX_VALUE)
             throw new IOException("Duration unavailable");
@@ -71,8 +73,7 @@ final class ScaledMedia implements MediaHttp.Media {
         this.main = main;
         this.item = item;
         this.format = format;
-        outputWidth = smaller ? 1024 : format.outputWidth();
-        outputHeight = smaller ? 576 : format.outputHeight();
+        audioTrack = track > 0 ? format.audioTracks.get(track - 1) : null;
         directory = Files.createTempDirectory(context.getCacheDir().toPath(), "xreal-transcode-").toFile();
         parts = (int)((format.durationMs + PART_MS - 1) / PART_MS);
         String root = "/media/" + id;
@@ -144,8 +145,8 @@ final class ScaledMedia implements MediaHttp.Media {
         main.post(() -> startExport(index, file, export));
         try {
             ExportResult encoded = export.get();
-            if (!MimeTypes.VIDEO_H264.equals(encoded.videoMimeType) || encoded.width != outputWidth ||
-                    encoded.height != outputHeight)
+            if (!MimeTypes.VIDEO_H264.equals(encoded.videoMimeType) || encoded.width != format.outputWidth() ||
+                    encoded.height != format.outputHeight())
                 throw new IOException("Unexpected transcoder output");
             long initSize = FragmentTimeline.writeHlsFragments(file, (long)index * PART_MS);
             Log.i("XrealStream", "Prepared H.264 segment " + index + " at " + encoded.width + "x" + encoded.height);
@@ -165,9 +166,9 @@ final class ScaledMedia implements MediaHttp.Media {
             long start = (long)index * PART_MS;
             MediaItem clip = item.buildUpon().setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(start).setEndPositionMs(start + partDuration(index)).build()).build();
-            EditedMediaItem edited = new EditedMediaItem.Builder(clip).setRemoveAudio(true).setEffects(new Effects(Collections.emptyList(),
+            EditedMediaItem edited = new EditedMediaItem.Builder(clip).setEffects(new Effects(Collections.emptyList(),
                     Arrays.asList(FrameDropEffect.createDefaultFrameDropEffect(MAX_OUTPUT_FPS),
-                            Presentation.createForWidthAndHeight(outputWidth, outputHeight,
+                            Presentation.createForWidthAndHeight(format.outputWidth(), format.outputHeight(),
                                     Presentation.LAYOUT_SCALE_TO_FIT)))).build();
             Composition.Builder composition = new Composition.Builder(new EditedMediaItemSequence.Builder(edited).build());
             if (format.hdr) composition.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
@@ -175,8 +176,7 @@ final class ScaledMedia implements MediaHttp.Media {
                     .setVideoEncoderSelector(mime -> EncoderSelector.DEFAULT.selectEncoderInfos(mime).stream()
                             .filter(codec -> Build.VERSION.SDK_INT < 29 || codec.isHardwareAccelerated())
                             .collect(ImmutableList.toImmutableList()))
-                    .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder()
-                            .setBitrate(outputWidth <= 1024 ? 4_000_000 : 8_000_000)
+                    .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate(8_000_000)
                             .setiFrameIntervalSeconds(1f).setMaxBFrames(0).build()).build();
             DefaultDecoderFactory decoders = new DefaultDecoderFactory.Builder(context)
                     .setMediaCodecSelector((mime, secure, tunneling) -> {
@@ -188,9 +188,14 @@ final class ScaledMedia implements MediaHttp.Media {
                     }).build();
             DefaultAssetLoaderFactory assets = new DefaultAssetLoaderFactory(context, decoders, Clock.DEFAULT,
                     new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context),
-                    new androidx.media3.datasource.DataSourceBitmapLoader(context), DefaultTrackSelector::new);
+                    new androidx.media3.datasource.DataSourceBitmapLoader(context), selectorContext -> {
+                        DefaultTrackSelector selector = new DefaultTrackSelector(selectorContext);
+                        if (audioTrack != null) selector.setParameters(selector.buildUponParameters()
+                                .setOverrideForType(new TrackSelectionOverride(audioTrack, 0)));
+                        return selector;
+                    });
             current = new Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .setEncoderFactory(encoders)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC).setEncoderFactory(encoders)
                     .setAssetLoaderFactory(assets)
                     .setMuxerFactory(new InAppFragmentedMp4Muxer.Factory(2000)).addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition composition, ExportResult result) {
