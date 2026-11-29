@@ -555,6 +555,18 @@ public final class StreamService extends Service {
             List<AudioTrack> tracks = new ArrayList<>();
             for (int i = 0; i <= 32 && !stop && commands.isEmpty(); i++) {
                 String reply = transact("TRACKS", " " + i);
+                // Плеер в очках разбирает файл не мгновенно и отвечает TRACKS WAIT;
+                // этот ответ нельзя считать концом списка — ждём его готовности.
+                for (int wait = 0; "TRACKS WAIT".equals(reply) && wait < 40
+                        && !stop && commands.isEmpty(); wait++) {
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    reply = transact("TRACKS", " " + i);
+                }
                 if ("TRACKS WAIT".equals(reply)) return;
                 if ("TRACKS END".equals(reply) || reply.startsWith("ERR ")) {
                     audioTracks = Collections.unmodifiableList(tracks);
