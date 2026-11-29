@@ -667,6 +667,7 @@ public final class StreamService extends Service {
                     if (stop || SystemClock.elapsedRealtime() >= timeout) throw new IOException("Очки заняты");
                     Thread.sleep(150);
                 } while (true);
+                Log.i("XrealStream", "START" + extendedStart + " -> " + reply);
                 if (!reply.startsWith("OK ")) throw new IOException("Очки не запустили плеер");
                 launched = true;
                 acceptStatus(reply);
@@ -730,6 +731,8 @@ public final class StreamService extends Service {
             } catch (InterruptedException ignored) {
                 Thread.interrupted();
             } catch (IOException | RuntimeException e) {
+                Log.i("XrealStream", "attempt failed: " + failure + " / "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage());
                 if (!stop && !cancelled) {
                     update(this, state(ERROR, e instanceof SecurityException ?
                             "Android не разрешил чтение файла" : failure));
