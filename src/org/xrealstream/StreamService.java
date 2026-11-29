@@ -190,11 +190,16 @@ public final class StreamService extends Service {
                 else if (volumeKey != 0) adjustPhoneButton(volumeKey);
                 else if (track >= 0) {
                     State state = current;
-                    if (state != null && phoneAudio != null && active.episode == intent.getIntExtra("episode", -1)
+                    if (state != null && active.episode == intent.getIntExtra("episode", -1)
                             && (state.phase == PLAYING || state.phase == PAUSED)
                             && state.audioTracks.stream().anyMatch(audio -> audio.ordinal == track)) {
                         active.requestedAudioTrack = track;
-                        phoneAudio.selectTrack(track);
+                        if (phoneAudio == null) {
+                            active.phoneAudioFailed = false;
+                            syncPhoneAudio(active, state, state);
+                        } else {
+                            phoneAudio.selectTrack(track);
+                        }
                     }
                 } else {
                     int episode = intent.getIntExtra("episode", active.episode);
@@ -365,7 +370,8 @@ public final class StreamService extends Service {
             phoneAudio = new PhoneAudio(this, item, session.requestedAudioTrack, state.position,
                     (tracks, selected) -> {
                         if (active != session || current == null) return;
-                        session.audioTracks = Collections.unmodifiableList(tracks);
+                        session.audioTracks = tracks.isEmpty() ? session.reportedTracks
+                                : Collections.unmodifiableList(tracks);
                         if (selected >= 0) session.selectedAudioTrack = selected;
                         current = current.withAudioTracks(session.audioTracks, session.selectedAudioTrack);
                     }, () -> main.post(() -> {
@@ -477,6 +483,8 @@ public final class StreamService extends Service {
         String conversion;
         boolean seekable;
         List<AudioTrack> audioTracks = Collections.emptyList();
+        List<AudioTrack> reportedTracks = Collections.emptyList();
+        boolean reportedTracksLoaded;
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
@@ -531,6 +539,38 @@ public final class StreamService extends Service {
         State state(int phase, String text) {
             return new State(id, title, text, phase, position, duration, volume, width, height, seekable,
                     Collections.emptyList(), 0, sourceWidth, sourceHeight, audioFlags, playlist, episode, mime);
+        }
+
+        private void loadReportedTracks() throws IOException {
+            List<AudioTrack> tracks = new ArrayList<>();
+            for (int index = 0; index <= 32 && !stop && commands.isEmpty(); index++) {
+                String reply = transact("TRACKS", " " + index);
+                if ("TRACKS WAIT".equals(reply)) return;
+                if ("TRACKS END".equals(reply) || reply.startsWith("ERR ")) {
+                    reportedTracksLoaded = true;
+                    main.post(() -> {
+                        if (active != this || current == null) return;
+                        reportedTracks = Collections.unmodifiableList(tracks);
+                        if (audioTracks.isEmpty()) {
+                            audioTracks = reportedTracks;
+                            current = current.withAudioTracks(audioTracks, selectedAudioTrack);
+                        }
+                    });
+                    return;
+                }
+                String[] fields = reply.split(" ", -1);
+                if (fields.length != 4 || !"TRACKS".equals(fields[0])) {
+                    reportedTracksLoaded = true;
+                    return;
+                }
+                try {
+                    tracks.add(new AudioTrack(Integer.parseInt(fields[1]), decodeLabel(fields[2]),
+                            decodeLabel(fields[3])));
+                } catch (IllegalArgumentException e) {
+                    reportedTracksLoaded = true;
+                    return;
+                }
+            }
         }
 
         private MediaHttp.Media prepareMedia() throws IOException, InterruptedException {
@@ -661,6 +701,9 @@ public final class StreamService extends Service {
                         if (phase >= ENDED) {
                             terminal = true;
                             return null;
+                        }
+                        if (!reportedTracksLoaded && phase != CONNECTING && commands.isEmpty()) {
+                            loadReportedTracks();
                         }
                     } catch (IOException e) {
                         retryCommand = queued;
@@ -834,6 +877,16 @@ public final class StreamService extends Service {
                 throw new IOException("Control response");
             }
         }
+    }
+
+    private static String decodeLabel(String hex) {
+        if ("-".equals(hex)) return "";
+        if (hex.length() % 2 != 0) throw new IllegalArgumentException("Audio label");
+        byte[] bytes = new byte[hex.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte)Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return new String(bytes, StandardCharsets.UTF_8).replace("\uFFFD", "").trim();
     }
 
     private static InetAddress usbAddress(InetAddress peer) throws IOException {
