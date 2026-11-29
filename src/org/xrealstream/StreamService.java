@@ -26,7 +26,6 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.widget.Toast;
 import android.util.Log;
-import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -64,7 +63,7 @@ public final class StreamService extends Service {
     // через WAV-клипы) больше не должен перебивать нативный вывод через Android.
     static final String AUDIO_MODE = "audio_mode_native";
 
-    static final int AUDIO_MODE_SUPPORTED = 0x100, WAITING_OLED = 0x200;
+    static final String PREFER_PHONE_OUTPUT = "prefer_phone_output";
     // Бит 0 — звук воспроизводит телефон (и отдаёт его в USB-гарнитуру очков),
     // биты 1-2 — усиление.
     static final int AUDIO_MODE_PHONE = 1;
@@ -73,11 +72,10 @@ public final class StreamService extends Service {
     static final class AudioTrack {
         final int ordinal;
         final String label;
-        final String language;
-
         AudioTrack(int ordinal, String language, String title) {
             this.ordinal = ordinal;
-            this.language = language == null || language.isEmpty() ? "und" : language;
+            language = language == null ? "" : language;
+            title = title == null ? "" : title;
             String name = language.isEmpty() || "und".equals(language) ? "" :
                     Locale.forLanguageTag(language).getDisplayLanguage();
             label = name.isEmpty() && title.isEmpty() ? "Дорожка " + ordinal :
@@ -114,6 +112,11 @@ public final class StreamService extends Service {
             this.playlist = playlist;
             this.episode = episode;
             this.mime = mime;
+        }
+
+        State withAudioTracks(List<AudioTrack> tracks, int selected) {
+            return new State(id, title, detail, phase, position, duration, volume, width, height,
+                    seekable, tracks, selected, sourceWidth, sourceHeight, audioFlags, playlist, episode, mime);
         }
     }
 
@@ -183,13 +186,15 @@ public final class StreamService extends Service {
             else if (intent.getStringExtra("id") == null || active.id.equals(intent.getStringExtra("id"))) {
                 int track = intent.getIntExtra("audioTrack", -1);
                 int volumeKey = intent.getIntExtra("volumeKey", 0);
-                if (volumeKey != 0) adjustPhoneButton(volumeKey);
+                if (intent.getBooleanExtra("audioSettings", false)) applyPhoneAudioSettings();
+                else if (volumeKey != 0) adjustPhoneButton(volumeKey);
                 else if (track >= 0) {
                     State state = current;
-                    if ((state.phase == PLAYING || state.phase == PAUSED) && state.seekable &&
-                            track != state.audioTrack &&
-                            (track == 0 || state.audioTracks.stream().anyMatch(audio -> audio.ordinal == track))) {
-                        launch(new Session(active, state, track));
+                    if (state != null && phoneAudio != null && active.episode == intent.getIntExtra("episode", -1)
+                            && (state.phase == PLAYING || state.phase == PAUSED)
+                            && state.audioTracks.stream().anyMatch(audio -> audio.ordinal == track)) {
+                        active.requestedAudioTrack = track;
+                        phoneAudio.selectTrack(track);
                     }
                 } else {
                     int episode = intent.getIntExtra("episode", active.episode);
@@ -238,10 +243,6 @@ public final class StreamService extends Service {
             if (phoneAudio != null && active.requestedPhase == PAUSED) phoneAudio.play(false);
         } else if ("STOP".equals(command)) {
             closePhoneAudio();
-        } else if (command.startsWith("AUDIO ")) {
-            active.requestedAudioMode = Integer.parseInt(command.substring(6));
-            active.audioModeRequestUntil = SystemClock.elapsedRealtime() + 2200;
-            if ((active.requestedAudioMode & 1) == 0) closePhoneAudio();
         } else if (command.startsWith("VOLUME ")) {
             int level = Math.max(0, Math.min(100, Integer.parseInt(command.substring(7))));
             if (current != null && current.phoneOutput) {
@@ -345,32 +346,43 @@ public final class StreamService extends Service {
         }
     }
 
+    private void applyPhoneAudioSettings() {
+        if (phoneAudio == null) return;
+        phoneAudio.setGain((audioMode(this) & 6) >> 1);
+        phoneAudio.setPreferPhone(getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(PREFER_PHONE_OUTPUT, false));
+    }
+
     private void syncPhoneAudio(Session session, State state, State old) {
         MediaItem item = session.phoneMedia;
         long now = SystemClock.elapsedRealtime();
-        if ((state.audioFlags & 7) == session.requestedAudioMode) session.audioModeRequestUntil = 0;
-        boolean leavingPhone = now < session.audioModeRequestUntil && (session.requestedAudioMode & 1) == 0;
-        if (leavingPhone || !state.phoneOutput || state.phase < PLAYING || state.phase >= ENDED || item == null || session.stop) {
+        if (!state.phoneOutput || state.phase < PLAYING || state.phase >= ENDED || item == null || session.stop) {
             closePhoneAudio();
             return;
         }
         if (session.phoneAudioFailed) return;
         if (phoneAudio == null) {
-            phoneAudio = new PhoneAudio(this, item, state.audioTrack, state.position, () -> main.post(() -> {
+            phoneAudio = new PhoneAudio(this, item, session.requestedAudioTrack, state.position,
+                    (tracks, selected) -> {
+                        if (active != session || current == null) return;
+                        session.audioTracks = Collections.unmodifiableList(tracks);
+                        if (selected >= 0) session.selectedAudioTrack = selected;
+                        current = current.withAudioTracks(session.audioTracks, session.selectedAudioTrack);
+                    }, () -> main.post(() -> {
                 if (active != session || current == null || !current.phoneOutput || session.phoneAudioFailed)
                     return;
                 session.phoneAudioFailed = true;
-                Toast.makeText(this, "Телефон не смог воспроизвести дорожку. Переключаю на очки",
+                Toast.makeText(this, "Android не смог воспроизвести аудиодорожку",
                         Toast.LENGTH_LONG).show();
-                controlPlayback("AUDIO " + (current.audioFlags & 6));
+                closePhoneAudio();
             }));
+            applyPhoneAudioSettings();
         }
         if (session.requestedPhase == state.phase) session.phaseRequestUntil = 0;
         boolean pendingPause = now < session.phaseRequestUntil && session.requestedPhase == PAUSED;
         if (old != null && Math.abs(state.position - old.position) > 1200) session.seekRequestUntil = 0;
         if (Math.abs(state.position - session.requestedPosition) < 350) session.seekRequestUntil = 0;
         boolean pendingSeek = now < session.seekRequestUntil;
-        phoneAudio.setGain((state.audioFlags & 6) >> 1);
         if (!pendingSeek) phoneAudio.sync(state.position, now, state.seekable);
         phoneAudio.play(state.phase == PLAYING && !pendingPause && !pendingSeek);
     }
@@ -401,9 +413,10 @@ public final class StreamService extends Service {
         return builder.build();
     }
 
-    private void update(Session session, State state) {
+    private void update(Session session, State incoming) {
         main.post(() -> {
             if (active != session) return;
+            State state = incoming.withAudioTracks(session.audioTracks, session.selectedAudioTrack);
             if (state.phase == ENDED && moveEpisode(1)) return;
             State old = current;
             current = state;
@@ -438,9 +451,7 @@ public final class StreamService extends Service {
         final List<Uri> playlist;
         final int episode;
         final long startMs;
-        final int audioTrack;
-        final boolean startPaused;
-        final int startAudioMode;
+        int requestedAudioTrack, selectedAudioTrack;
         volatile MediaItem phoneMedia;
         final LinkedBlockingQueue<String> commands = new LinkedBlockingQueue<>(16);
         volatile boolean cancelled, stop;
@@ -453,15 +464,15 @@ public final class StreamService extends Service {
         InetAddress phone;
         Network directNetwork;
         long position, duration;
-        long volumeRequestUntil, seekRequestUntil, requestedPosition, phaseRequestUntil, audioModeRequestUntil;
-        int requestedPhase, requestedAudioMode;
+        long volumeRequestUntil, seekRequestUntil, requestedPosition, phaseRequestUntil;
+        int requestedPhase;
         volatile int audioFlags;
         boolean phoneAudioFailed;
         int requestedVolume;
         int volume = 80, width, height;
         int sourceWidth, sourceHeight;
         String conversion;
-        boolean seekable, audioTracksLoaded;
+        boolean seekable;
         List<AudioTrack> audioTracks = Collections.emptyList();
 
         Session(Intent intent) {
@@ -482,9 +493,6 @@ public final class StreamService extends Service {
             episode = playlist.indexOf(uri);
             startMs = intent.getLongExtra("position", 0);
             position = startMs;
-            audioTrack = 0;
-            startPaused = false;
-            startAudioMode = audioMode(StreamService.this);
         }
 
         Session(Session previous, int episode) {
@@ -495,30 +503,6 @@ public final class StreamService extends Service {
             title = AndroidMedia.displayName(StreamService.this, uri);
             mime = previous.mime;
             startMs = 0;
-            audioTrack = 0;
-            startPaused = false;
-            startAudioMode = current.audioFlags == 0 ? audioMode(StreamService.this) : current.audioFlags & 7;
-        }
-
-        Session(Session previous, State state, int track) {
-            id = previous.id;
-            title = previous.title;
-            mime = previous.mime;
-            uri = previous.uri;
-            playlist = previous.playlist;
-            episode = previous.episode;
-            position = startMs = state.position;
-            duration = state.duration;
-            volume = state.volume;
-            width = state.width;
-            height = state.height;
-            sourceWidth = state.sourceWidth;
-            sourceHeight = state.sourceHeight;
-            conversion = previous.conversion;
-            audioTracks = state.audioTracks;
-            audioTrack = track;
-            startPaused = state.phase == PAUSED;
-            startAudioMode = state.audioFlags & 7;
         }
 
         void command(String command) {
@@ -530,11 +514,6 @@ public final class StreamService extends Service {
             } else if (command != null) {
                 if (command.startsWith("VOLUME ")) commands.removeIf(queued -> queued.startsWith("VOLUME "));
                 if (command.startsWith("SEEK ")) commands.removeIf(queued -> queued.startsWith("SEEK "));
-                if (command.startsWith("AUDIO ")) {
-                    commands.removeIf(queued -> queued.startsWith("AUDIO "));
-                    if ((Integer.parseInt(command.substring(6)) & 1) != 0 &&
-                            (audioFlags & 1) == 0) phoneAudioFailed = false;
-                }
                 if ("PAUSE".equals(command) || "RESUME".equals(command))
                     commands.removeIf(queued -> "PAUSE".equals(queued) || "RESUME".equals(queued));
                 commands.offer(command);
@@ -548,41 +527,7 @@ public final class StreamService extends Service {
 
         State state(int phase, String text) {
             return new State(id, title, text, phase, position, duration, volume, width, height, seekable,
-                    audioTracks, audioTrack, sourceWidth, sourceHeight, audioFlags, playlist, episode, mime);
-        }
-
-        private void loadAudioTracks() throws IOException {
-            List<AudioTrack> tracks = new ArrayList<>();
-            for (int i = 0; i <= 32 && !stop && commands.isEmpty(); i++) {
-                String reply = transact("TRACKS", " " + i);
-                // Плеер в очках разбирает файл не мгновенно и отвечает TRACKS WAIT;
-                // этот ответ нельзя считать концом списка — ждём его готовности.
-                for (int wait = 0; "TRACKS WAIT".equals(reply) && wait < 40
-                        && !stop && commands.isEmpty(); wait++) {
-                    try {
-                        Thread.sleep(200);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                    reply = transact("TRACKS", " " + i);
-                }
-                if ("TRACKS WAIT".equals(reply)) return;
-                if ("TRACKS END".equals(reply) || reply.startsWith("ERR ")) {
-                    audioTracks = Collections.unmodifiableList(tracks);
-                    audioTracksLoaded = true;
-                    Log.i("XrealStream", "audio tracks: " + tracks.size());
-                    return;
-                }
-                String[] fields = reply.split(" ", -1);
-                if (fields.length != 4 || !"TRACKS".equals(fields[0])) throw new IOException("Audio tracks");
-                try {
-                    tracks.add(new AudioTrack(Integer.parseInt(fields[1]), decodeLabel(fields[2]),
-                            decodeLabel(fields[3])));
-                } catch (IllegalArgumentException e) {
-                    throw new IOException("Audio tracks", e);
-                }
-            }
+                    Collections.emptyList(), 0, sourceWidth, sourceHeight, audioFlags, playlist, episode, mime);
         }
 
         private MediaHttp.Media prepareMedia() throws IOException, InterruptedException {
@@ -592,18 +537,10 @@ public final class StreamService extends Service {
             MediaItem item = VideoFormat.item(uri, mime);
             VideoFormat format = VideoFormat.probe(StreamService.this, item);
             if (stop) throw new InterruptedException();
-            if (format == null || audioTrack > format.audioTracks.size()) throw new IOException("Video format");
+            if (format == null) throw new IOException("Video format");
             sourceWidth = format.width;
             sourceHeight = format.height;
-            List<AudioTrack> tracks = new ArrayList<>();
-            for (int i = 0; i < format.audioTracks.size(); i++) {
-                Format audio = format.audioTracks.get(i).getFormat(0);
-                tracks.add(new AudioTrack(i + 1, audio.language == null ? "" : audio.language,
-                        audio.label == null ? "" : audio.label));
-            }
-            audioTracks = Collections.unmodifiableList(tracks);
-            audioTracksLoaded = true;
-            ScaledMedia media = new ScaledMedia(StreamService.this, main, item, format, wireId, audioTrack);
+            ScaledMedia media = new ScaledMedia(StreamService.this, main, item, format, wireId, 0);
             try {
                 media.prime();
                 return media;
@@ -659,31 +596,23 @@ public final class StreamService extends Service {
                 long timeout = SystemClock.elapsedRealtime() + 8000;
                 String reply;
                 String start = " " + startMs;
-                int nativeTrack = conversion == null ? audioTrack : 0;
-                if (nativeTrack != 0 || startPaused) start += " " + nativeTrack + (startPaused ? " 1" : " 0");
-                // Лаунчер в очках принимает не больше трёх параметров (позиция,
-                // дорожка, пауза): лишний аргумент он считает ошибкой и плеер не
-                // запускает, отвечая только статусом. Режим звука приложению больше
-                // не нужен — звук всегда играет телефон.
-                String extendedStart = start;
                 do {
                     try {
-                        reply = transact("START", extendedStart);
+                        reply = transact("START", start);
                     } catch (IOException e) {
                         if (stop) throw e;
-                        reply = transact("START", extendedStart);
+                        reply = transact("START", start);
                     }
                     if (persistentControl && "ERR invalid".equals(reply)) {
                         closeControl();
                         persistentControl = false;
-                        extendedStart = start;
                         reply = transact("START", start);
                     }
                     if (!"ERR busy".equals(reply)) break;
                     if (stop || SystemClock.elapsedRealtime() >= timeout) throw new IOException("Очки заняты");
                     Thread.sleep(150);
                 } while (true);
-                Log.i("XrealStream", "START" + extendedStart + " -> " + reply);
+                Log.i("XrealStream", "START" + start + " -> " + reply);
                 if (!reply.startsWith("OK ")) throw new IOException("Очки не запустили плеер");
                 launched = true;
                 acceptStatus(reply);
@@ -706,7 +635,7 @@ public final class StreamService extends Service {
                         int space = queued.indexOf(' ');
                         operation = space < 0 ? queued : queued.substring(0, space);
                         if ("PAUSE".equals(operation) || "RESUME".equals(operation) ||
-                                "SEEK".equals(operation) || "AUDIO".equals(operation)) fastPolls = 4;
+                                "SEEK".equals(operation)) fastPolls = 4;
                         if (space >= 0) argument = queued.substring(space);
                     }
                     try {
@@ -729,10 +658,6 @@ public final class StreamService extends Service {
                         if (phase >= ENDED) {
                             terminal = true;
                             return null;
-                        }
-                        if (!audioTracksLoaded && phase != CONNECTING && commands.isEmpty()) {
-                            loadAudioTracks();
-                            if (audioTracksLoaded) acceptStatus(reply);
                         }
                     } catch (IOException e) {
                         retryCommand = queued;
@@ -895,35 +820,17 @@ public final class StreamService extends Service {
                 width = Integer.parseInt(fields[5]);
                 height = Integer.parseInt(fields[6]);
                 seekable = fields.length >= 8 ? "1".equals(fields[7]) : duration > 0;
-                // Девятое поле статуса очков — это не флаги звука, а счётчик
-                // повторов (в структуре плеера поле называется reserved), и бит
-                // «звук через телефон» очки не выставляют никогда; команду AUDIO
-                // их плеер тоже не разбирает. Поэтому режим задаёт приложение:
-                // звук всегда идёт через телефон в USB-гарнитуру очков.
-                // Бит 0 — звук через телефон (решает приложение), биты 1-2 —
-                // усиление тихих дорожек из настроек.
-                audioFlags = AUDIO_MODE_PHONE | (audioMode(StreamService.this) & 6);
+                audioFlags = AUDIO_MODE_PHONE;
                 String[] labels = {"Запускаю видео на очках", "Воспроизводится в очках",
                         "Пауза", "Видео закончилось", "Воспроизведение остановлено",
                         "Не удалось воспроизвести видео"};
                 if (phase < 0 || phase >= labels.length) throw new IOException("Control state");
-                String detail = phase == CONNECTING && (audioFlags & WAITING_OLED) != 0 ?
-                        "Очки ещё запускают экран" : labels[phase];
-                update(this, state(phase, detail));
+                update(this, state(phase, labels[phase]));
                 return phase;
             } catch (NumberFormatException e) {
                 throw new IOException("Control response");
             }
         }
-    }
-
-    private static String decodeLabel(String hex) {
-        if ("-".equals(hex)) return "";
-        if (hex.length() % 2 != 0) throw new IllegalArgumentException("Audio label");
-        byte[] bytes = new byte[hex.length() / 2];
-        for (int i = 0; i < bytes.length; i++)
-            bytes[i] = (byte)Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
-        return new String(bytes, StandardCharsets.UTF_8).replace("\uFFFD", "").trim();
     }
 
     private static InetAddress usbAddress(InetAddress peer) throws IOException {

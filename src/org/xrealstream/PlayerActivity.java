@@ -369,27 +369,32 @@ public final class PlayerActivity extends Activity {
     }
 
     private void chooseAudioMode(boolean route) {
-        int mode = StreamService.audioMode(this);
-        String[] choices = route ? new String[]{"Очки", "Телефон / Bluetooth"} :
+        android.content.SharedPreferences prefs = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE);
+        String[] choices = route ? new String[]{"Автоматически (Android)", "Телефон / Bluetooth"} :
                 new String[]{"Выкл.", "+6 дБ", "+12 дБ", "+18 дБ"};
+        int selected = route ? (prefs.getBoolean(StreamService.PREFER_PHONE_OUTPUT, false) ? 1 : 0)
+                : (StreamService.audioMode(this) & 6) >> 1;
         new android.app.AlertDialog.Builder(this).setTitle(route ? "Куда выводить звук" : "Усиление звука")
-                .setSingleChoiceItems(choices, route ? mode & 1 : mode >> 1, (dialog, selection) -> {
-                    int selectedMode = route ? (mode & 6) | selection : (mode & 1) | (selection << 1);
-                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
-                            .putInt(StreamService.AUDIO_MODE, selectedMode).apply();
-                    if (state != null && state.phase < StreamService.ENDED) command("AUDIO " + selectedMode);
+                .setSingleChoiceItems(choices, selected, (dialog, selection) -> {
+                    if (route) {
+                        prefs.edit().putBoolean(StreamService.PREFER_PHONE_OUTPUT, selection == 1).apply();
+                    } else {
+                        prefs.edit().putInt(StreamService.AUDIO_MODE, 1 | (selection << 1)).apply();
+                    }
+                    if (state != null && state.phase < StreamService.ENDED) {
+                        startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
+                                .putExtra("id", session).putExtra("audioSettings", true));
+                    }
                     updateAudioLabels();
                     dialog.dismiss();
                 }).setNegativeButton("Отмена", null).show();
     }
 
     private void updateAudioLabels() {
-        int mode = StreamService.audioMode(this);
-        if (state != null && state.phase >= StreamService.PLAYING && state.phase < StreamService.ENDED) {
-            mode = state.audioFlags & 7;
-        }
-        audioOutput.setText("Звук · " + ((mode & 1) == 0 ? "Очки" : "Телефон / Bluetooth"));
-        int gain = mode >> 1;
+        boolean phone = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE)
+                .getBoolean(StreamService.PREFER_PHONE_OUTPUT, false);
+        audioOutput.setText("Звук · " + (phone ? "Телефон / Bluetooth" : "Автоматически"));
+        int gain = (StreamService.audioMode(this) & 6) >> 1;
         audioGain.setText("Усиление · " + (gain == 0 ? "Выкл." : "+" + (gain * 6) + " дБ"));
     }
 
@@ -429,24 +434,19 @@ public final class PlayerActivity extends Activity {
     private void chooseAudioTrack() {
         StreamService.State playing = state;
         if (playing == null || playing.phase >= StreamService.ENDED) return;
-        if (playing.audioTracks.isEmpty()) {
-            new android.app.AlertDialog.Builder(this).setTitle("Аудиодорожка")
-                    .setMessage("Список дорожек ещё не пришёл от очков").setPositiveButton("Ок", null).show();
-            return;
-        }
-        String[] labels = new String[playing.audioTracks.size() + 1];
-        labels[0] = "Первая (по умолчанию)";
-        int checked = 0;
+        if (playing.audioTracks.isEmpty()) return;
+        String[] labels = new String[playing.audioTracks.size()];
+        int checked = -1;
         for (int i = 0; i < playing.audioTracks.size(); i++) {
             StreamService.AudioTrack audio = playing.audioTracks.get(i);
-            labels[i + 1] = audio.label;
-            if (audio.ordinal == playing.audioTrack) checked = i + 1;
+            labels[i] = audio.label;
+            if (audio.ordinal == playing.audioTrack) checked = i;
         }
         new android.app.AlertDialog.Builder(this).setTitle("Аудиодорожка")
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    int ordinal = which == 0 ? 0 : playing.audioTracks.get(which - 1).ordinal;
+                    int ordinal = playing.audioTracks.get(which).ordinal;
                     startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
-                            .putExtra("id", playing.id).putExtra("audioTrack", ordinal));
+                            .putExtra("id", playing.id).putExtra("episode", playing.episode).putExtra("audioTrack", ordinal));
                     dialog.dismiss();
                 }).setNegativeButton("Отмена", null).show();
     }
@@ -496,22 +496,15 @@ public final class PlayerActivity extends Activity {
         stop.setAlpha(stop.isEnabled() ? 1f : 0.48f);
         timeline.setEnabled(canControl && state.seekable);
         volume.setEnabled(canControl);
-        boolean supportsAudioMode = !running || (canControl &&
-                (state.audioFlags & StreamService.AUDIO_MODE_SUPPORTED) != 0);
-        audioOutput.setEnabled(supportsAudioMode);
-        audioGain.setEnabled(supportsAudioMode);
         updateAudioLabels();
-        // Кнопка видна всегда, пока идёт воспроизведение: по умолчанию играет
-        // первая дорожка файла, остальные доступны для выбора.
         audioTracks.setVisibility(running ? View.VISIBLE : View.GONE);
-        audioTracks.setEnabled(canControl && state.seekable);
+        audioTracks.setEnabled(canControl && state.audioTracks.size() > 1);
         if (running) {
-            String trackName = state.audioTracks.isEmpty() ? "первая"
-                    : state.audioTracks.get(0).label;
+            String trackName = "";
             for (StreamService.AudioTrack audio : state.audioTracks) {
-                if (audio.ordinal == state.audioTrack && state.audioTrack != 0) trackName = audio.label;
+                if (audio.ordinal == state.audioTrack) trackName = " · " + audio.label;
             }
-            audioTracks.setText("Аудиодорожка · " + trackName);
+            audioTracks.setText("Аудиодорожка" + trackName);
         }
         if (!draggingTime && state != null) {
             timeline.setProgress(state.duration > 0
