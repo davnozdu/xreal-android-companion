@@ -14,7 +14,9 @@ android {
     }
     sourceSets.main {
         manifest.srcFile 'AndroidManifest.xml'
-        java.srcDirs = ['src']
+        java.srcDirs = ['src', 'build/ffmpeg-audio/source']
+        jniLibs.srcDir 'build/ffmpeg-audio/jni'
+        assets.srcDir 'build/ffmpeg-audio/licenses'
         res.srcDirs = ['res']
     }
     signingConfigs.debug {
@@ -26,6 +28,7 @@ android {
 }
 
 dependencies {
+    compileOnly 'org.checkerframework:checker-qual:3.49.5'
     implementation 'androidx.media3:media3-transformer:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-dash:1.8.0'

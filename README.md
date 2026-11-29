@@ -37,3 +37,5 @@ adb install -r dist/xreal-stream-debug.apk
 В открытом XREAL Stream кнопки громкости телефона управляют выбранным аудиовыходом. В пункте «Кнопки телефона» можно переключить их на перемотку назад и вперёд на 10 секунд для видео с поддержкой перемотки. Настройка сохраняется на телефоне.
 
 Усиление +6, +12 и +18 дБ применяется к декодированному звуку на телефоне. Режим «Автоматически» использует системный аудиовыход, включая USB-гарнитуру XREAL. В режиме «Телефон / Bluetooth» приложение предпочитает подключённые Bluetooth-наушники или динамик телефона.
+
+APK из GitHub Actions включает модуль [AndroidX Media3 FFmpeg](https://github.com/androidx/media/tree/1.8.0/libraries/decoder_ffmpeg) для программного декодирования AC-3, E-AC-3, DTS и TrueHD/MLP. [FFmpeg n6.1.6](https://github.com/FFmpeg/FFmpeg/tree/f1e3a2bf7a2f2cde936d1ed97f09a26853d20125) собирается с открытыми LGPL-компонентами скриптом `tools/build-ffmpeg-audio.sh`.

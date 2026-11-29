@@ -20,6 +20,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 
 /** Continuous audio output through the Android audio system. Runs on the service's main thread. */
 final class PhoneAudio implements Player.Listener {
@@ -51,7 +52,9 @@ final class PhoneAudio implements Player.Listener {
         this.track = track;
         this.onError = onError;
         this.tracksListener = tracksListener;
-        player = new ExoPlayer.Builder(context).build();
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        player = new ExoPlayer.Builder(context, renderers).build();
         audioManager = context.getSystemService(AudioManager.class);
         audioManager.registerAudioDeviceCallback(devices, new Handler(Looper.getMainLooper()));
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -70,7 +73,8 @@ final class PhoneAudio implements Player.Listener {
 
     void sync(long position, long now, boolean seekable, boolean paused) {
         long tolerance = paused ? 50 : 600;
-        if (seekable && player.isCurrentMediaItemSeekable() &&
+        if (trackReady && player.getPlaybackState() == Player.STATE_READY &&
+                seekable && player.isCurrentMediaItemSeekable() &&
                 Math.abs(player.getCurrentPosition() - position) > tolerance && now - lastSeekAt > 650) {
             Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + position);
             player.seekTo(position);
@@ -141,11 +145,12 @@ final class PhoneAudio implements Player.Listener {
                     .build());
         }
         trackReady = !hasAudio || target != null;
-        if (lastReportedTrack != targetOrdinal) {
-            Log.i(TAG, "Audio tracks available=" + available.size() + ", selected=" + targetOrdinal);
-            lastReportedTrack = targetOrdinal;
+        int selected = target == null || target.isTrackSelected(targetIndex) ? targetOrdinal : -1;
+        if (selected >= 0 && lastReportedTrack != selected) {
+            Log.i(TAG, "Audio tracks available=" + available.size() + ", selected=" + selected);
+            lastReportedTrack = selected;
         }
-        tracksListener.onTracks(available, targetOrdinal);
+        tracksListener.onTracks(available, selected);
         play(playing);
         if (hasAudio && target == null) Log.w(TAG, "No supported decoded audio tracks");
     }
