@@ -371,7 +371,7 @@ public final class PlayerActivity extends Activity {
     private void chooseAudioMode(boolean route) {
         int mode = StreamService.audioMode(this);
         String[] choices = route ? new String[]{"Очки", "Телефон / Bluetooth"} :
-                new String[]{"Выкл.", "+3 дБ", "+6 дБ"};
+                new String[]{"Выкл.", "+6 дБ", "+12 дБ", "+18 дБ"};
         new android.app.AlertDialog.Builder(this).setTitle(route ? "Куда выводить звук" : "Усиление звука")
                 .setSingleChoiceItems(choices, route ? mode & 1 : mode >> 1, (dialog, selection) -> {
                     int selectedMode = route ? (mode & 6) | selection : (mode & 1) | (selection << 1);

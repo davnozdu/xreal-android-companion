@@ -139,7 +139,7 @@ final class PhoneAudio implements Player.Listener {
         if (gain == 0 || id == C.AUDIO_SESSION_ID_UNSET) return;
         try {
             enhancer = new LoudnessEnhancer(id);
-            enhancer.setTargetGain(gain * 300);
+            enhancer.setTargetGain(gain * 600);
             enhancer.setEnabled(true);
         } catch (RuntimeException e) {
             if (!boostReported) {
