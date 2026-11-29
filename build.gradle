@@ -28,6 +28,7 @@ android {
 }
 
 dependencies {
+    compileOnly 'androidx.annotation:annotation:1.9.1'
     compileOnly 'org.checkerframework:checker-qual:3.49.5'
     implementation 'androidx.media3:media3-transformer:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
