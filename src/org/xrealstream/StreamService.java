@@ -29,6 +29,7 @@ import android.os.SystemClock;
 import android.widget.Toast;
 import android.util.Log;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -60,6 +61,8 @@ public final class StreamService extends Service {
     static final String CONTROL = "org.xrealstream.CONTROL";
     static final String PREFS = "controls", PHONE_BUTTONS_SEEK = "phone_buttons_seek";
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
+    private static final long RELEASE_PAUSED_AUDIO_MS = 30_000;
+    private static final long AUDIO_RETRY_WINDOW_MS = 30_000;
     static final int CONNECTING = 0, PLAYING = 1, PAUSED = 2, ENDED = 3, STOPPED = 4, ERROR = 5;
     static final String VIDEO_LIST = "video_list";
     // Ключ переименован: сохранённый в прежних версиях режим 0 («звук в очках»
@@ -197,6 +200,8 @@ public final class StreamService extends Service {
                             && (state.phase == PLAYING || state.phase == PAUSED)
                             && state.audioTracks.stream().anyMatch(audio -> audio.ordinal == track)) {
                         active.requestedAudioTrack = track;
+                        active.phoneAudioRetryAt = 0;
+                        active.phoneAudioRetryWindow = 0;
                         if (phoneAudio == null) {
                             active.phoneAudioFailed = false;
                             syncPhoneAudio(active, state, state);
@@ -369,7 +374,20 @@ public final class StreamService extends Service {
             closePhoneAudio();
             return;
         }
-        if (session.phoneAudioFailed) return;
+        boolean pendingResume = now < session.phaseRequestUntil && session.requestedPhase == PLAYING;
+        if (state.phase == PAUSED && !pendingResume) {
+            if (session.audioPausedAt == 0) session.audioPausedAt = now;
+            if (now - session.audioPausedAt >= RELEASE_PAUSED_AUDIO_MS) {
+                closePhoneAudio();
+                session.phoneAudioFailed = false;
+                session.phoneAudioRetryAt = 0;
+                session.phoneAudioRetryWindow = 0;
+                return;
+            }
+        } else if (state.phase == PLAYING) {
+            session.audioPausedAt = 0;
+        }
+        if (session.phoneAudioFailed || now < session.phoneAudioRetryAt) return;
         if (phoneAudio == null) {
             phoneAudio = new PhoneAudio(this, item, session.requestedAudioTrack, state.position,
                     (tracks, selected) -> {
@@ -378,14 +396,7 @@ public final class StreamService extends Service {
                                 : Collections.unmodifiableList(tracks);
                         if (selected >= 0) session.selectedAudioTrack = selected;
                         current = current.withAudioTracks(session.audioTracks, session.selectedAudioTrack);
-                    }, () -> main.post(() -> {
-                if (active != session || current == null || !current.phoneOutput || session.phoneAudioFailed)
-                    return;
-                session.phoneAudioFailed = true;
-                Toast.makeText(this, "Android не смог воспроизвести аудиодорожку",
-                        Toast.LENGTH_LONG).show();
-                closePhoneAudio();
-            }));
+                    }, error -> main.post(() -> recoverPhoneAudio(session, error)));
             applyPhoneAudioSettings();
         }
         if (session.phaseRequestUntil != 0 && session.requestedPhase == state.phase) {
@@ -400,6 +411,31 @@ public final class StreamService extends Service {
         boolean shouldPlay = state.phase == PLAYING && !pendingPause && !pendingSeek;
         phoneAudio.play(shouldPlay);
         if (!pendingPause && !pendingSeek) phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
+    }
+
+    private void recoverPhoneAudio(Session session, PlaybackException error) {
+        if (active != session || current == null || !current.phoneOutput || phoneAudio == null) return;
+        closePhoneAudio();
+        long now = SystemClock.elapsedRealtime();
+        if (now >= session.phoneAudioRetryWindow) {
+            session.phoneAudioRetryWindow = now + AUDIO_RETRY_WINDOW_MS;
+            session.phoneAudioRetries = 0;
+        }
+        switch (error.errorCode) {
+            case PlaybackException.ERROR_CODE_IO_UNSPECIFIED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
+            case PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED:
+            case PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED:
+                if (session.phoneAudioRetries < 2) {
+                    session.phoneAudioRetryAt = now + 400L * ++session.phoneAudioRetries;
+                    Log.i("XrealStream", "Reopening audio after " + error.getErrorCodeName());
+                    return;
+                }
+                break;
+        }
+        session.phoneAudioFailed = true;
+        Toast.makeText(this, "Android не смог воспроизвести аудиодорожку", Toast.LENGTH_LONG).show();
     }
 
     private void keepCpuAwake(boolean awake) {
@@ -486,6 +522,8 @@ public final class StreamService extends Service {
         int requestedPhase;
         volatile int audioFlags;
         boolean phoneAudioFailed;
+        long audioPausedAt, phoneAudioRetryAt, phoneAudioRetryWindow;
+        int phoneAudioRetries;
         int requestedVolume;
         int volume = 80, width, height;
         int sourceWidth, sourceHeight;

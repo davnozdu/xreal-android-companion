@@ -39,7 +39,7 @@ final class PhoneAudio implements Player.Listener {
     };
     private int track, lastReportedTrack = -1;
     private final TracksListener tracksListener;
-    private final Runnable onError;
+    private final java.util.function.Consumer<PlaybackException> onError;
     private boolean trackReady, playing, closed;
     private long lastSeekAt, resumedAt;
 
@@ -49,7 +49,8 @@ final class PhoneAudio implements Player.Listener {
         void onTracks(List<StreamService.AudioTrack> tracks, int selected);
     }
 
-    PhoneAudio(Context context, MediaItem item, int track, long position, TracksListener tracksListener, Runnable onError) {
+    PhoneAudio(Context context, MediaItem item, int track, long position, TracksListener tracksListener,
+               java.util.function.Consumer<PlaybackException> onError) {
         this.track = track;
         this.onError = onError;
         this.tracksListener = tracksListener;
@@ -181,7 +182,7 @@ final class PhoneAudio implements Player.Listener {
 
     @Override public void onPlayerError(PlaybackException error) {
         Log.i(TAG, "error " + error.getErrorCodeName() + ": " + error.getMessage());
-        onError.run();
+        onError.accept(error);
     }
 
     void close() {
