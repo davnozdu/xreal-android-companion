@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <application android:label="XREAL Stream" android:allowBackup="false"
@@ -31,6 +33,6 @@
             </intent-filter>
         </activity>
         <service android:name=".StreamService" android:exported="false"
-                 android:foregroundServiceType="connectedDevice"/>
+                 android:foregroundServiceType="connectedDevice|mediaPlayback"/>
     </application>
 </manifest>
