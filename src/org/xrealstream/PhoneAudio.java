@@ -79,6 +79,13 @@ final class PhoneAudio implements Player.Listener {
     }
 
     @Override public void onTracksChanged(Tracks tracks) {
+        for (Tracks.Group group : tracks.getGroups()) {
+            for (int i = 0; i < group.length; i++) {
+                Log.i(TAG, "track type=" + group.getType() + " fmt=" + group.getTrackFormat(i).sampleMimeType
+                        + " ch=" + group.getTrackFormat(i).channelCount + " rate=" + group.getTrackFormat(i).sampleRate
+                        + " supported=" + group.isTrackSupported(i) + " selected=" + group.isTrackSelected(i));
+            }
+        }
         if (tracks.isEmpty() || trackReady) return;
         Log.i(TAG, "tracks changed, want=" + track);
         int ordinal = 0;
