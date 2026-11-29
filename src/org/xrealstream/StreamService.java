@@ -63,6 +63,8 @@ public final class StreamService extends Service {
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
     private static final long RELEASE_PAUSED_AUDIO_MS = 30_000;
     private static final long AUDIO_RETRY_WINDOW_MS = 30_000;
+    private static final long RESUME_RECOVERY_WINDOW_MS = 15_000;
+    private static final String REOPEN_AFTER_PAUSE = "REOPEN_AFTER_PAUSE";
     static final int CONNECTING = 0, PLAYING = 1, PAUSED = 2, ENDED = 3, STOPPED = 4, ERROR = 5;
     static final String VIDEO_LIST = "video_list";
     // Ключ переименован: сохранённый в прежних версиях режим 0 («звук в очках»
@@ -396,7 +398,7 @@ public final class StreamService extends Service {
                                 : Collections.unmodifiableList(tracks);
                         if (selected >= 0) session.selectedAudioTrack = selected;
                         current = current.withAudioTracks(session.audioTracks, session.selectedAudioTrack);
-                    }, error -> main.post(() -> recoverPhoneAudio(session, error)));
+                    }, (source, error) -> main.post(() -> recoverPhoneAudio(session, source, error)));
             applyPhoneAudioSettings();
         }
         if (session.phaseRequestUntil != 0 && session.requestedPhase == state.phase) {
@@ -413,8 +415,8 @@ public final class StreamService extends Service {
         if (!pendingPause && !pendingSeek) phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
     }
 
-    private void recoverPhoneAudio(Session session, PlaybackException error) {
-        if (active != session || current == null || !current.phoneOutput || phoneAudio == null) return;
+    private void recoverPhoneAudio(Session session, PhoneAudio source, PlaybackException error) {
+        if (active != session || current == null || !current.phoneOutput || phoneAudio != source) return;
         closePhoneAudio();
         long now = SystemClock.elapsedRealtime();
         if (now >= session.phoneAudioRetryWindow) {
@@ -504,6 +506,8 @@ public final class StreamService extends Service {
         final List<Uri> playlist;
         final int episode;
         final long startMs;
+        long restartPosition = -1;
+        boolean resumedByReopening;
         final ResultReceiver statusReceiver;
         int requestedAudioTrack, selectedAudioTrack;
         volatile MediaItem phoneMedia;
@@ -659,7 +663,7 @@ public final class StreamService extends Service {
                     wireId = UUID.randomUUID().toString().replace("-", "");
                     String retry = runAttempt();
                     if (retry == null) break;
-                    conversion = retry;
+                    if (!REOPEN_AFTER_PAUSE.equals(retry)) conversion = retry;
                 }
             } finally {
                 parkControl();
@@ -670,6 +674,7 @@ public final class StreamService extends Service {
         private String runAttempt() {
             boolean launched = false;
             boolean terminal = false;
+            long pausedSince = 0, recoverUntil = 0;
             Future<?> locating = locator.submit(() -> {
                 findGlasses();
                 return null;
@@ -695,7 +700,7 @@ public final class StreamService extends Service {
                 failure = "Очки не запустили плеер";
                 long timeout = SystemClock.elapsedRealtime() + 8000;
                 String reply;
-                String start = " " + startMs;
+                String start = " " + (restartPosition >= 0 ? restartPosition : startMs);
                 do {
                     try {
                         reply = transact("START", start);
@@ -744,6 +749,10 @@ public final class StreamService extends Service {
                         operation = space < 0 ? queued : queued.substring(0, space);
                         if ("PAUSE".equals(operation) || "RESUME".equals(operation)) {
                             expectedPhase = "PAUSE".equals(operation) ? PAUSED : PLAYING;
+                            if (expectedPhase == PLAYING && pausedSince != 0 &&
+                                    SystemClock.elapsedRealtime() - pausedSince >= RELEASE_PAUSED_AUDIO_MS) {
+                                recoverUntil = SystemClock.elapsedRealtime() + RESUME_RECOVERY_WINDOW_MS;
+                            }
                             phasePollUntil = SystemClock.elapsedRealtime() + 450;
                         } else if ("SEEK".equals(operation)) {
                             fastPolls = 4;
@@ -754,6 +763,16 @@ public final class StreamService extends Service {
                         reply = transact(operation, argument);
                         lastResponse = SystemClock.elapsedRealtime();
                         if (!reply.startsWith("OK ")) continue;
+                        boolean playingReply = reply.startsWith("OK " + PLAYING + " ");
+                        if (phase == PAUSED && pausedSince != 0 && playingReply &&
+                                lastResponse - pausedSince >= RELEASE_PAUSED_AUDIO_MS) {
+                            recoverUntil = lastResponse + RESUME_RECOVERY_WINDOW_MS;
+                        }
+                        if ((reply.startsWith("OK " + ERROR + " ") || reply.startsWith("OK " + ENDED + " ")) &&
+                                canReopenAfterPause(recoverUntil)) {
+                            terminal = true;
+                            return reopenAfterPause();
+                        }
                         if (conversion == null && reply.startsWith("OK " + ERROR + " ")) {
                             String retry = transact("RETRY", "");
                             if ("RETRY SCALE".equals(retry) || "RETRY CODEC".equals(retry)) {
@@ -761,7 +780,10 @@ public final class StreamService extends Service {
                                 return retry.substring("RETRY ".length());
                             }
                         }
+                        int previousPhase = phase;
                         phase = acceptStatus(reply);
+                        if (phase == PAUSED && previousPhase != PAUSED) pausedSince = lastResponse;
+                        else if (phase == PLAYING) pausedSince = 0;
                         if (phase == expectedPhase) phasePollUntil = 0;
                         if (firstFrame && (phase == PLAYING || phase == PAUSED) && width > 0 && height > 0) {
                             firstFrame = false;
@@ -777,8 +799,14 @@ public final class StreamService extends Service {
                         }
                     } catch (IOException e) {
                         retryCommand = queued;
-                        if (SystemClock.elapsedRealtime() - lastResponse >= 6000)
+                        if (SystemClock.elapsedRealtime() - lastResponse >= 6000) {
+                            if (canReopenAfterPause(recoverUntil)) {
+                                terminal = true;
+                                try { transact("STOP", ""); } catch (IOException ignored) {}
+                                return reopenAfterPause();
+                            }
                             throw new IOException("Связь с очками потеряна");
+                        }
                     }
                 }
                 if (launched) {
@@ -810,6 +838,19 @@ public final class StreamService extends Service {
                 if (!cancelled && !terminal) update(this, state(STOPPED, "Воспроизведение остановлено"));
             }
             return null;
+        }
+
+        private boolean canReopenAfterPause(long recoverUntil) {
+            return !stop && !resumedByReopening && seekable && position > 0 && duration - position > 5000 &&
+                    SystemClock.elapsedRealtime() < recoverUntil;
+        }
+
+        private String reopenAfterPause() {
+            resumedByReopening = true;
+            restartPosition = position;
+            reportedTracksLoaded = false;
+            Log.i("XrealStream", "Reopening video after a long pause at " + restartPosition + " ms");
+            return REOPEN_AFTER_PAUSE;
         }
 
         private void findGlasses() throws IOException {

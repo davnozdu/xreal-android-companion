@@ -39,7 +39,7 @@ final class PhoneAudio implements Player.Listener {
     };
     private int track, lastReportedTrack = -1;
     private final TracksListener tracksListener;
-    private final java.util.function.Consumer<PlaybackException> onError;
+    private final java.util.function.BiConsumer<PhoneAudio, PlaybackException> onError;
     private boolean trackReady, playing, closed;
     private long lastSeekAt, resumedAt;
 
@@ -50,7 +50,7 @@ final class PhoneAudio implements Player.Listener {
     }
 
     PhoneAudio(Context context, MediaItem item, int track, long position, TracksListener tracksListener,
-               java.util.function.Consumer<PlaybackException> onError) {
+               java.util.function.BiConsumer<PhoneAudio, PlaybackException> onError) {
         this.track = track;
         this.onError = onError;
         this.tracksListener = tracksListener;
@@ -182,7 +182,7 @@ final class PhoneAudio implements Player.Listener {
 
     @Override public void onPlayerError(PlaybackException error) {
         Log.i(TAG, "error " + error.getErrorCodeName() + ": " + error.getMessage());
-        onError.accept(error);
+        onError.accept(this, error);
     }
 
     void close() {
