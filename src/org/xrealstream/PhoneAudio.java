@@ -86,9 +86,10 @@ final class PhoneAudio implements Player.Listener {
         player.setPlayWhenReady(play && trackReady);
     }
 
-    void sync(long position, long now, boolean seekable) {
+    void sync(long position, long now, boolean seekable, boolean paused) {
+        long tolerance = paused ? 50 : 600;
         if (seekable && player.isCurrentMediaItemSeekable() &&
-                Math.abs(player.getCurrentPosition() - position) > 600 && now - lastSeekAt > 650) {
+                Math.abs(player.getCurrentPosition() - position) > tolerance && now - lastSeekAt > 650) {
             Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + position);
             player.seekTo(position);
             lastSeekAt = now;

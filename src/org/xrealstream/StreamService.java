@@ -383,8 +383,10 @@ public final class StreamService extends Service {
         if (old != null && Math.abs(state.position - old.position) > 1200) session.seekRequestUntil = 0;
         if (Math.abs(state.position - session.requestedPosition) < 350) session.seekRequestUntil = 0;
         boolean pendingSeek = now < session.seekRequestUntil;
-        if (!pendingSeek) phoneAudio.sync(state.position, now, state.seekable);
-        phoneAudio.play(state.phase == PLAYING && !pendingPause && !pendingSeek);
+        boolean shouldPlay = state.phase == PLAYING && !pendingPause && !pendingSeek;
+        if (!shouldPlay) phoneAudio.play(false);
+        if (!pendingPause && !pendingSeek) phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
+        if (shouldPlay) phoneAudio.play(true);
     }
 
     private void keepCpuAwake(boolean awake) {
@@ -420,7 +422,8 @@ public final class StreamService extends Service {
             if (state.phase == ENDED && moveEpisode(1)) return;
             State old = current;
             current = state;
-            keepCpuAwake(state.phase < ENDED && state.phase != PAUSED);
+            // A resume pressed on the glasses still needs status polling while the phone screen is off.
+            keepCpuAwake(state.phase < ENDED);
             syncPhoneAudio(session, state, old);
             publishMediaSession(state, old);
             if (state.phase >= ENDED) {
