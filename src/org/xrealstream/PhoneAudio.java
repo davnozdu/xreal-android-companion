@@ -34,7 +34,7 @@ final class PhoneAudio implements Player.Listener {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { updateOutput(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { updateOutput(); }
     };
-    private int track;
+    private int track, lastReportedTrack = -1;
     private final TracksListener tracksListener;
     private final Runnable onError;
     private boolean trackReady, playing, closed;
@@ -141,6 +141,10 @@ final class PhoneAudio implements Player.Listener {
                     .build());
         }
         trackReady = !hasAudio || target != null;
+        if (lastReportedTrack != targetOrdinal) {
+            Log.i(TAG, "Audio tracks available=" + available.size() + ", selected=" + targetOrdinal);
+            lastReportedTrack = targetOrdinal;
+        }
         tracksListener.onTracks(available, targetOrdinal);
         play(playing);
         if (hasAudio && target == null) Log.w(TAG, "No supported decoded audio tracks");

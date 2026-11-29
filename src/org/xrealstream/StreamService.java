@@ -657,6 +657,11 @@ public final class StreamService extends Service {
                 } while (true);
                 Log.i("XrealStream", "START" + start + " -> " + reply);
                 if (!reply.startsWith("OK ")) throw new IOException("Очки не запустили плеер");
+                if (reply.split(" ").length < 9) {
+                    // The legacy launcher answers once and then closes the socket.
+                    persistentControl = false;
+                    closeControl();
+                }
                 launched = true;
                 acceptStatus(reply);
                 failure = "Связь с очками потеряна";
