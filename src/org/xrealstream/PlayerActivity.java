@@ -3,14 +3,13 @@ package org.xrealstream;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
-import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -19,6 +18,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -28,12 +29,15 @@ public final class PlayerActivity extends Activity {
     private static final int ACCENT = 0xffc4ffdf;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Uri selected;
+    private List<Uri> playlist = new ArrayList<>();
+    private int episode;
     private String title = "Файл ещё не выбран";
     private String mime;
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
-    private Button primary, stop, audioTracks, phoneButtons;
+    private Button primary, stop, audioTracks, phoneButtons, audioOutput, audioGain, previousEpisode, nextEpisode;
+    private LinearLayout episodeControls;
     private SeekBar timeline, volume;
     private StreamService.State state;
     private StreamService.State rendered;
@@ -51,6 +55,9 @@ public final class PlayerActivity extends Activity {
         buildUi();
         if (saved != null) {
             selected = saved.getParcelable("file");
+            ArrayList<Uri> savedPlaylist = saved.getParcelableArrayList(StreamService.VIDEO_LIST);
+            if (savedPlaylist != null) playlist = savedPlaylist;
+            episode = saved.getInt("episode", 0);
             title = saved.getString("title", title);
             mime = saved.getString("mime");
             session = saved.getString("session");
@@ -74,6 +81,19 @@ public final class PlayerActivity extends Activity {
                 media = intent.getClipData().getItemAt(0).getUri();
         }
         if (media != null) {
+            playlist = new ArrayList<>();
+            if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+                android.os.Parcelable[] supplied = intent.getParcelableArrayExtra(StreamService.VIDEO_LIST);
+                if (supplied != null) {
+                    for (android.os.Parcelable item : supplied)
+                        if (item instanceof Uri) playlist.add((Uri)item);
+                }
+            }
+            if (!playlist.contains(media)) {
+                playlist.clear();
+                playlist.add(media);
+            }
+            episode = playlist.indexOf(media);
             external = intent.getBooleanExtra("return_result", false);
             choose(media, intent.getType());
             String supplied = intent.getStringExtra("title");
@@ -89,6 +109,8 @@ public final class PlayerActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putParcelable("file", selected);
+        out.putParcelableArrayList(StreamService.VIDEO_LIST, new ArrayList<>(playlist));
+        out.putInt("episode", episode);
         out.putString("title", title);
         out.putString("mime", mime);
         out.putString("session", session);
@@ -201,6 +223,16 @@ public final class PlayerActivity extends Activity {
         stopSize.leftMargin = dp(10);
         row.addView(stop, stopSize);
         add(controls, row, 18);
+        episodeControls = new LinearLayout(this);
+        previousEpisode = button("Предыдущая серия", 0xff313a56, TEXT);
+        nextEpisode = button("Следующая серия", 0xff313a56, TEXT);
+        previousEpisode.setOnClickListener(v -> selectEpisode(-1));
+        nextEpisode.setOnClickListener(v -> selectEpisode(1));
+        episodeControls.addView(previousEpisode, new LinearLayout.LayoutParams(0, dp(53), 1));
+        LinearLayout.LayoutParams nextSize = new LinearLayout.LayoutParams(0, dp(53), 1);
+        nextSize.leftMargin = dp(10);
+        episodeControls.addView(nextEpisode, nextSize);
+        add(controls, episodeControls, 10);
         volumeLabel = text("Громкость · 80%", 15, TEXT, true);
         add(controls, volumeLabel, 21);
         volume = slider(100);
@@ -215,6 +247,15 @@ public final class PlayerActivity extends Activity {
         phoneButtons.setOnClickListener(v -> choosePhoneButtons());
         add(controls, phoneButtons, 12);
         updatePhoneButtonsLabel();
+        audioOutput = button("", 0xff313a56, TEXT);
+        audioOutput.setOnClickListener(v -> chooseAudioMode(true));
+        // Кнопка «куда выводить звук» больше не нужна: маршрут выбирает Android
+        // (очки = USB-гарнитура, наушники, динамик). Если телефон не сможет
+        // отдать дорожку, приложение само вернётся на звук в очках.
+        audioOutput.setVisibility(View.GONE);
+        audioGain = button("", 0xff313a56, TEXT);
+        audioGain.setOnClickListener(v -> chooseAudioMode(false));
+        add(controls, audioGain, 12);
 
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar bar) { draggingTime = true; }
@@ -252,29 +293,48 @@ public final class PlayerActivity extends Activity {
     private void pickFile() {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*");
         picker.addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(picker, PICK);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request != PICK || result != RESULT_OK || data == null) return;
+        ArrayList<Uri> files = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                Uri uri = data.getClipData().getItemAt(i).getUri();
+                if (uri != null) files.add(uri);
+            }
+        } else if (data.getData() != null) {
+            files.add(data.getData());
+        }
+        if (files.isEmpty()) return;
         if (state != null && state.phase < StreamService.ENDED) command("STOP");
         session = null;
-        choose(data.getData(), data.getType());
+        external = false;
+        playlist = files;
+        episode = 0;
+        choose(playlist.get(episode), data.getType());
         render();
     }
 
     private void choose(Uri uri, String hint) {
         selected = uri;
         mime = hint;
-        title = "Выбранное видео";
-        if ("content".equals(uri.getScheme())) {
-            try (Cursor cursor = getContentResolver().query(uri,
-                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) title = cursor.getString(0);
-            } catch (RuntimeException ignored) {}
-        } else if ("file".equals(uri.getScheme()) && uri.getLastPathSegment() != null) {
-            title = uri.getLastPathSegment();
+        title = AndroidMedia.displayName(this, uri);
+    }
+
+    private void selectEpisode(int delta) {
+        int target = episode + delta;
+        if (target < 0 || target >= playlist.size()) return;
+        if (state != null && state.phase < StreamService.ENDED) {
+            command(delta > 0 ? "NEXT" : "PREVIOUS");
+        } else {
+            episode = target;
+            choose(playlist.get(episode), mime);
+            play(0);
+            render();
         }
     }
 
@@ -282,10 +342,16 @@ public final class PlayerActivity extends Activity {
         session = UUID.randomUUID().toString().replace("-", "");
         Intent intent = new Intent(this, StreamService.class).setAction(StreamService.PLAY);
         intent.setData(selected);
-        if ("content".equals(selected.getScheme())) {
-            intent.setClipData(ClipData.newRawUri("video", selected));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        ClipData grants = null;
+        for (Uri uri : playlist) {
+            if (!"content".equals(uri.getScheme())) continue;
+            if (grants == null) grants = ClipData.newRawUri("video", uri);
+            else grants.addItem(new ClipData.Item(uri));
         }
+        if (grants != null) intent.setClipData(grants);
+        if (grants != null || "content".equals(selected.getScheme()))
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.putExtra(StreamService.VIDEO_LIST, playlist.toArray(new Uri[0]));
         intent.putExtra("id", session).putExtra("title", title).putExtra("mime", mime)
                 .putExtra("position", Math.min(Integer.MAX_VALUE, offset));
         try {
@@ -299,7 +365,32 @@ public final class PlayerActivity extends Activity {
 
     private void command(String command) {
         startService(new Intent(this, StreamService.class).setAction(StreamService.CONTROL)
-                .putExtra("command", command).putExtra("id", session));
+                .putExtra("command", command).putExtra("id", session).putExtra("episode", episode));
+    }
+
+    private void chooseAudioMode(boolean route) {
+        int mode = StreamService.audioMode(this);
+        String[] choices = route ? new String[]{"Очки", "Телефон / Bluetooth"} :
+                new String[]{"Выкл.", "+3 дБ", "+6 дБ"};
+        new android.app.AlertDialog.Builder(this).setTitle(route ? "Куда выводить звук" : "Усиление звука")
+                .setSingleChoiceItems(choices, route ? mode & 1 : mode >> 1, (dialog, selection) -> {
+                    int selectedMode = route ? (mode & 6) | selection : (mode & 1) | (selection << 1);
+                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                            .putInt(StreamService.AUDIO_MODE, selectedMode).apply();
+                    if (state != null && state.phase < StreamService.ENDED) command("AUDIO " + selectedMode);
+                    updateAudioLabels();
+                    dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
+    }
+
+    private void updateAudioLabels() {
+        int mode = StreamService.audioMode(this);
+        if (state != null && state.phase >= StreamService.PLAYING && state.phase < StreamService.ENDED) {
+            mode = state.audioFlags & 7;
+        }
+        audioOutput.setText("Звук · " + ((mode & 1) == 0 ? "Очки" : "Телефон / Bluetooth"));
+        int gain = mode >> 1;
+        audioGain.setText("Усиление · " + (gain == 0 ? "Выкл." : "+" + (gain * 3) + " дБ"));
     }
 
     private void updatePhoneButtonsLabel() {
@@ -366,6 +457,16 @@ public final class PlayerActivity extends Activity {
         state = current != null && current.id.equals(session) ? current : null;
         boolean running = state != null && state.phase < StreamService.ENDED;
         boolean canControl = running && state.phase != StreamService.CONNECTING;
+        if (state != null) {
+            episode = state.episode;
+            playlist = state.playlist;
+            selected = playlist.get(episode);
+            mime = state.mime;
+            title = state.title;
+        }
+        episodeControls.setVisibility(playlist.size() > 1 ? View.VISIBLE : View.GONE);
+        previousEpisode.setEnabled(episode > 0 && (!running || canControl));
+        nextEpisode.setEnabled(episode + 1 < playlist.size() && (!running || canControl));
         source.setText(title);
         connection.setText(state == null ? "Подключите очки по USB" : state.detail);
         String dimensions = "";
@@ -390,6 +491,11 @@ public final class PlayerActivity extends Activity {
         stop.setAlpha(stop.isEnabled() ? 1f : 0.48f);
         timeline.setEnabled(canControl && state.seekable);
         volume.setEnabled(canControl);
+        boolean supportsAudioMode = !running || (canControl &&
+                (state.audioFlags & StreamService.AUDIO_MODE_SUPPORTED) != 0);
+        audioOutput.setEnabled(supportsAudioMode);
+        audioGain.setEnabled(supportsAudioMode);
+        updateAudioLabels();
         boolean multipleTracks = running && state.audioTracks.size() > 1;
         audioTracks.setVisibility(multipleTracks ? View.VISIBLE : View.GONE);
         audioTracks.setEnabled(canControl && state.seekable);
@@ -406,15 +512,21 @@ public final class PlayerActivity extends Activity {
             showTime(state.position, state.duration);
         }
         if (!draggingVolume && state != null) {
-            volume.setProgress(state.volume);
-            volumeLabel.setText("Громкость · " + state.volume + "%");
+            int level = state.volume;
+            if (state.phoneOutput) {
+                AudioManager manager = getSystemService(AudioManager.class);
+                level = Math.round(manager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f /
+                        Math.max(1, manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)));
+            }
+            volume.setProgress(level);
+            volumeLabel.setText("Громкость · " + level + "%");
         }
         if (external && state != null && state.phase >= StreamService.ENDED && !isFinishing()) {
             if (state.phase == StreamService.ERROR)
                 android.widget.Toast.makeText(this, state.detail, android.widget.Toast.LENGTH_LONG).show();
             String end = state.phase == StreamService.ENDED ? "playback_completion" :
                     state.phase == StreamService.ERROR ? "error" : "user";
-            Intent result = new Intent("com.mxtech.intent.result.VIEW").putExtra("end_by", end)
+            Intent result = new Intent("com.mxtech.intent.result.VIEW").setData(selected).putExtra("end_by", end)
                     .putExtra("position", (int)Math.min(Integer.MAX_VALUE, state.position))
                     .putExtra("duration", (int)Math.min(Integer.MAX_VALUE, state.duration));
             setResult(RESULT_OK, result);

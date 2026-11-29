@@ -49,6 +49,7 @@ final class MediaHttp implements AutoCloseable {
     }
 
     int port() { return server.getLocalPort(); }
+    String localUrl() { return "http://localhost:" + port() + path; }
     void allow(InetAddress address) { peer = address; }
 
     private void accept() {
@@ -59,7 +60,7 @@ final class MediaHttp implements AutoCloseable {
             } catch (IOException e) {
                 return;
             }
-            if (!socket.getInetAddress().equals(peer)) {
+            if (!socket.getInetAddress().equals(peer) && !socket.getInetAddress().isLoopbackAddress()) {
                 closeSocket(socket);
                 continue;
             }

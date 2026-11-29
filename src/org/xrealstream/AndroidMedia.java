@@ -3,6 +3,8 @@ package org.xrealstream;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import android.net.Uri;
 import java.io.File;
 import java.io.FileInputStream;
@@ -12,6 +14,18 @@ import java.io.InputStream;
 import java.net.URI;
 
 final class AndroidMedia {
+    static String displayName(Context context, Uri uri) {
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = context.getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
+            } catch (RuntimeException ignored) {}
+        } else if (uri.getLastPathSegment() != null) {
+            return uri.getLastPathSegment();
+        }
+        return "Выбранное видео";
+    }
+
     static MediaHttp.Media open(Context context, Uri uri, String mime) throws IOException {
         String scheme = uri.getScheme();
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
