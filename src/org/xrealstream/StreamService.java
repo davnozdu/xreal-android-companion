@@ -648,8 +648,11 @@ public final class StreamService extends Service {
                 String start = " " + startMs;
                 int nativeTrack = conversion == null ? audioTrack : 0;
                 if (nativeTrack != 0 || startPaused) start += " " + nativeTrack + (startPaused ? " 1" : " 0");
-                String extendedStart = " " + startMs + " " + nativeTrack +
-                        (startPaused ? " 1 " : " 0 ") + startAudioMode;
+                // Лаунчер в очках принимает не больше трёх параметров (позиция,
+                // дорожка, пауза): лишний аргумент он считает ошибкой и плеер не
+                // запускает, отвечая только статусом. Режим звука приложению больше
+                // не нужен — звук всегда играет телефон.
+                String extendedStart = start;
                 do {
                     try {
                         reply = transact("START", extendedStart);
