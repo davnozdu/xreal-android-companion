@@ -1,0 +1,91 @@
+name: Build APK
+
+# Сборка XREAL Stream (Android) без локального SDK: JDK 17 + Android SDK 35,
+# отладочный APK на выходе. Debug-ключ создаётся в build.sh, как и локально.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'res/**'
+      - 'AndroidManifest.xml'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'build.sh'
+      - '.github/workflows/**'
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_COMPILE_API: 35
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle (wrapper from the repo)
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_API}" \
+            "build-tools;${ANDROID_COMPILE_API}.0.0"
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+
+      - name: Build debug APK
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: ./build.sh
+
+      - name: Collect outputs
+        run: |
+          set -euo pipefail
+          SHA_LABEL="${GITHUB_SHA:0:7}"
+          mkdir -p out
+          cp dist/xreal-stream-debug.apk "out/xreal-stream-${SHA_LABEL}-debug.apk"
+          ls -lh out
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xreal-stream-apk
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish release with APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Отладочная сборка XREAL Stream из коммита ${GITHUB_SHA}."
+            echo
+            echo "* APK подписан отладочным ключом: adb install -t <файл>"
+            echo "* Звук идёт по USB в динамики очков, маршрут выбирает Android"
+          } > notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --notes-file notes.md
+          gh release upload "$TAG" out/*.apk --clobber
+          gh release edit "$TAG" --notes-file notes.md
