@@ -84,13 +84,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          {
-            echo "Отладочная сборка XREAL Stream из коммита ${GITHUB_SHA}."
-            echo
-            echo "* APK подписан отладочным ключом: adb install -t <файл>"
-            echo "* Звук идёт по USB в динамики очков, маршрут выбирает Android"
-          } > notes.md
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --notes-file notes.md
-          gh release upload "$TAG" out/*.apk --clobber
-          gh release edit "$TAG" --notes-file notes.md
+          cp dist/xreal-stream-debug.apk out/xreal-stream-debug.apk
+          (cd out && sha256sum xreal-stream-debug.apk > SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/xreal-stream-debug.apk out/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "XREAL Stream $TAG" --notes-file .github/release-body.md --latest
+          else
+            gh release create "$TAG" out/xreal-stream-debug.apk out/SHA256SUMS.txt \
+              --verify-tag --title "XREAL Stream $TAG" --notes-file .github/release-body.md --latest
+          fi
