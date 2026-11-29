@@ -64,6 +64,8 @@ public final class StreamService extends Service {
     // через WAV-клипы) больше не должен перебивать нативный вывод через Android.
     static final String AUDIO_MODE = "audio_mode_native";
     static final String AUDIO_LANG = "audio_lang";
+    // "ru" (по умолчанию) | "system" | "en"
+    static final String AUDIO_LANG_POLICY = "audio_lang_policy";
     static final int AUDIO_MODE_SUPPORTED = 0x100, WAITING_OLED = 0x200;
     // Бит 0 — звук воспроизводит телефон (и отдаёт его в USB-гарнитуру очков),
     // биты 1-2 — усиление.
@@ -169,6 +171,15 @@ public final class StreamService extends Service {
     /** Языки аудиодорожек в порядке предпочтения: выбранный вручную, затем системные. */
     static String[] audioLanguages(Context context) {
         java.util.LinkedHashSet<String> languages = new java.util.LinkedHashSet<>();
+        String policy = context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(AUDIO_LANG_POLICY, "ru");
+        if ("en".equals(policy)) {
+            languages.add("en");
+            languages.add("ru");
+        } else if (!"system".equals(policy)) {
+            languages.add("ru");
+            languages.add("en");
+        }
         String saved = context.getSharedPreferences(PREFS, MODE_PRIVATE).getString(AUDIO_LANG, null);
         if (saved != null && !saved.isEmpty() && !"und".equals(saved)) languages.add(saved);
         for (String tag : context.getResources().getConfiguration().getLocales().toLanguageTags().split(",")) {
