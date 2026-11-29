@@ -428,9 +428,14 @@ public final class PlayerActivity extends Activity {
 
     private void chooseAudioTrack() {
         StreamService.State playing = state;
-        if (playing == null || !playing.seekable) return;
+        if (playing == null || playing.phase >= StreamService.ENDED) return;
+        if (playing.audioTracks.isEmpty()) {
+            new android.app.AlertDialog.Builder(this).setTitle("Аудиодорожка")
+                    .setMessage("Список дорожек ещё не пришёл от очков").setPositiveButton("Ок", null).show();
+            return;
+        }
         String[] labels = new String[playing.audioTracks.size() + 1];
-        labels[0] = "По умолчанию";
+        labels[0] = "Первая (по умолчанию)";
         int checked = 0;
         for (int i = 0; i < playing.audioTracks.size(); i++) {
             StreamService.AudioTrack audio = playing.audioTracks.get(i);
@@ -496,13 +501,15 @@ public final class PlayerActivity extends Activity {
         audioOutput.setEnabled(supportsAudioMode);
         audioGain.setEnabled(supportsAudioMode);
         updateAudioLabels();
-        boolean multipleTracks = running && state.audioTracks.size() > 1;
-        audioTracks.setVisibility(multipleTracks ? View.VISIBLE : View.GONE);
+        // Кнопка видна всегда, пока идёт воспроизведение: по умолчанию играет
+        // первая дорожка файла, остальные доступны для выбора.
+        audioTracks.setVisibility(running ? View.VISIBLE : View.GONE);
         audioTracks.setEnabled(canControl && state.seekable);
-        if (multipleTracks) {
-            String trackName = "По умолчанию";
+        if (running) {
+            String trackName = state.audioTracks.isEmpty() ? "первая"
+                    : state.audioTracks.get(0).label;
             for (StreamService.AudioTrack audio : state.audioTracks) {
-                if (audio.ordinal == state.audioTrack) trackName = audio.label;
+                if (audio.ordinal == state.audioTrack && state.audioTrack != 0) trackName = audio.label;
             }
             audioTracks.setText("Аудиодорожка · " + trackName);
         }

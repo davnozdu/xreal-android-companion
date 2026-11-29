@@ -559,6 +559,7 @@ public final class StreamService extends Service {
                 if ("TRACKS END".equals(reply) || reply.startsWith("ERR ")) {
                     audioTracks = Collections.unmodifiableList(tracks);
                     audioTracksLoaded = true;
+                    Log.i("XrealStream", "audio tracks: " + tracks.size());
                     return;
                 }
                 String[] fields = reply.split(" ", -1);
