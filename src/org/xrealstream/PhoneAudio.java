@@ -35,7 +35,8 @@ final class PhoneAudio implements Player.Listener {
      */
     private static final String TAG = "XSPA";
 
-    PhoneAudio(Context context, MediaItem item, int track, long position, Runnable onError) {
+    PhoneAudio(Context context, MediaItem item, int track, long position,
+               String[] preferredLanguages, Runnable onError) {
         this.context = context;
         this.track = track;
         this.onError = onError;
@@ -43,12 +44,14 @@ final class PhoneAudio implements Player.Listener {
         player = new ExoPlayer.Builder(context).build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguages(preferredLanguages)
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
         player.addListener(this);
         player.setMediaItem(item, Math.max(0, position));
         player.prepare();
-        Log.i(TAG, "init track=" + track + " trackReady=" + trackReady + " position=" + position
+        Log.i(TAG, "init track=" + track + " ready=" + trackReady + " langs="
+                + String.join(",", preferredLanguages) + " position=" + position
                 + " uri=" + item.localConfiguration.uri);
     }
 
