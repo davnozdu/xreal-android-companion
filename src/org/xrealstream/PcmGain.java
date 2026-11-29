@@ -21,6 +21,7 @@ final class PcmGain extends BaseAudioProcessor {
     }
 
     @Override public void queueInput(ByteBuffer input) {
+        if (!input.hasRemaining()) return;
         ByteBuffer output = replaceOutputBuffer(input.remaining());
         float requested = target;
         if (current == 1f && requested == 1f) {
