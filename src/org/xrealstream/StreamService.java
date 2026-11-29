@@ -19,6 +19,8 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.ResultReceiver;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -222,6 +224,7 @@ public final class StreamService extends Service {
         closePhoneAudio();
         active = session;
         current = session.state(CONNECTING, "Открываю источник");
+        session.sendStatus(current);
         if (mediaSession != null) mediaSession.setActive(false);
         Notification notification = notification(current);
         if (Build.VERSION.SDK_INT >= 29)
@@ -435,6 +438,7 @@ public final class StreamService extends Service {
             // A resume pressed on the glasses still needs status polling while the phone screen is off.
             keepCpuAwake(state.phase < ENDED);
             syncPhoneAudio(session, state, old);
+            session.sendStatus(state);
             publishMediaSession(state, old);
             if (state.phase >= ENDED) {
                 if (mediaSession != null) mediaSession.setActive(false);
@@ -464,6 +468,7 @@ public final class StreamService extends Service {
         final List<Uri> playlist;
         final int episode;
         final long startMs;
+        final ResultReceiver statusReceiver;
         int requestedAudioTrack, selectedAudioTrack;
         volatile MediaItem phoneMedia;
         final LinkedBlockingQueue<String> commands = new LinkedBlockingQueue<>(16);
@@ -492,6 +497,7 @@ public final class StreamService extends Service {
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
+            statusReceiver = intent.getParcelableExtra("status");
             title = intent.getStringExtra("title");
             mime = intent.getStringExtra("mime");
             uri = intent.getData();
@@ -512,12 +518,21 @@ public final class StreamService extends Service {
 
         Session(Session previous, int episode) {
             id = previous.id;
+            statusReceiver = previous.statusReceiver;
             playlist = previous.playlist;
             this.episode = episode;
             uri = playlist.get(episode);
             title = AndroidMedia.displayName(StreamService.this, uri);
             mime = previous.mime;
             startMs = 0;
+        }
+
+        void sendStatus(State state) {
+            if (statusReceiver == null) return;
+            Bundle status = new Bundle();
+            status.putLong("position", state.position);
+            status.putInt("phase", state.phase);
+            statusReceiver.send(state.phase, status);
         }
 
         void command(String command) {

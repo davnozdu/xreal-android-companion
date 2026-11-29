@@ -32,6 +32,8 @@
                 <data android:mimeType="video/*"/>
             </intent-filter>
         </activity>
+        <activity android:name=".BackgroundPlaybackActivity" android:exported="true"
+                  android:theme="@android:style/Theme.NoDisplay"/>
         <service android:name=".StreamService" android:exported="false"
                  android:foregroundServiceType="connectedDevice|mediaPlayback"/>
     </application>
