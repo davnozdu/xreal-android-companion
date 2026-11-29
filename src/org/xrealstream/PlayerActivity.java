@@ -390,7 +390,7 @@ public final class PlayerActivity extends Activity {
         }
         audioOutput.setText("Звук · " + ((mode & 1) == 0 ? "Очки" : "Телефон / Bluetooth"));
         int gain = mode >> 1;
-        audioGain.setText("Усиление · " + (gain == 0 ? "Выкл." : "+" + (gain * 3) + " дБ"));
+        audioGain.setText("Усиление · " + (gain == 0 ? "Выкл." : "+" + (gain * 6) + " дБ"));
     }
 
     private void updatePhoneButtonsLabel() {
