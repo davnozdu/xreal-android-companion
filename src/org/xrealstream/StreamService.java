@@ -57,6 +57,7 @@ public final class StreamService extends Service {
     static final String PLAY = "org.xrealstream.PLAY";
     static final String CONTROL = "org.xrealstream.CONTROL";
     static final String PREFS = "controls", PHONE_BUTTONS_SEEK = "phone_buttons_seek";
+    private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
     static final int CONNECTING = 0, PLAYING = 1, PAUSED = 2, ENDED = 3, STOPPED = 4, ERROR = 5;
     static final String VIDEO_LIST = "video_list";
     // Ключ переименован: сохранённый в прежних версиях режим 0 («звук в очках»
@@ -244,7 +245,7 @@ public final class StreamService extends Service {
         if ("RESUME".equals(command)) keepCpuAwake(true);
         if ("PAUSE".equals(command) || "RESUME".equals(command)) {
             active.requestedPhase = "PAUSE".equals(command) ? PAUSED : PLAYING;
-            active.phaseRequestUntil = SystemClock.elapsedRealtime() + 2200;
+            active.phaseRequestUntil = SystemClock.elapsedRealtime() + PHASE_REQUEST_TIMEOUT_MS;
             if (phoneAudio != null && active.requestedPhase == PAUSED) phoneAudio.play(false);
         } else if ("STOP".equals(command)) {
             closePhoneAudio();
@@ -384,15 +385,18 @@ public final class StreamService extends Service {
             }));
             applyPhoneAudioSettings();
         }
-        if (session.requestedPhase == state.phase) session.phaseRequestUntil = 0;
+        if (session.phaseRequestUntil != 0 && session.requestedPhase == state.phase) {
+            Log.d("XrealStream", (state.phase == PAUSED ? "PAUSE" : "RESUME") + " confirmed in "
+                    + (now - session.phaseRequestUntil + PHASE_REQUEST_TIMEOUT_MS) + " ms");
+            session.phaseRequestUntil = 0;
+        }
         boolean pendingPause = now < session.phaseRequestUntil && session.requestedPhase == PAUSED;
         if (old != null && Math.abs(state.position - old.position) > 1200) session.seekRequestUntil = 0;
         if (Math.abs(state.position - session.requestedPosition) < 350) session.seekRequestUntil = 0;
         boolean pendingSeek = now < session.seekRequestUntil;
         boolean shouldPlay = state.phase == PLAYING && !pendingPause && !pendingSeek;
-        if (!shouldPlay) phoneAudio.play(false);
+        phoneAudio.play(shouldPlay);
         if (!pendingPause && !pendingSeek) phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
-        if (shouldPlay) phoneAudio.play(true);
     }
 
     private void keepCpuAwake(boolean awake) {
@@ -670,8 +674,11 @@ public final class StreamService extends Service {
                 boolean firstFrame = true;
                 String retryCommand = null;
                 int fastPolls = 0;
+                int expectedPhase = -1;
+                long phasePollUntil = 0;
                 while (!stop) {
-                    String queued = commands.poll(retryCommand != null || fastPolls > 0 ? 100 :
+                    String queued = commands.poll(SystemClock.elapsedRealtime() < phasePollUntil ? 30 :
+                            retryCommand != null || fastPolls > 0 ? 100 :
                             phase == CONNECTING ? 180 : phase == PAUSED ? 750 : (audioFlags & 1) != 0 ? 320 : 550,
                             java.util.concurrent.TimeUnit.MILLISECONDS);
                     if (stop) break;
@@ -682,8 +689,12 @@ public final class StreamService extends Service {
                     if (queued != null) {
                         int space = queued.indexOf(' ');
                         operation = space < 0 ? queued : queued.substring(0, space);
-                        if ("PAUSE".equals(operation) || "RESUME".equals(operation) ||
-                                "SEEK".equals(operation)) fastPolls = 4;
+                        if ("PAUSE".equals(operation) || "RESUME".equals(operation)) {
+                            expectedPhase = "PAUSE".equals(operation) ? PAUSED : PLAYING;
+                            phasePollUntil = SystemClock.elapsedRealtime() + 450;
+                        } else if ("SEEK".equals(operation)) {
+                            fastPolls = 4;
+                        }
                         if (space >= 0) argument = queued.substring(space);
                     }
                     try {
@@ -698,6 +709,7 @@ public final class StreamService extends Service {
                             }
                         }
                         phase = acceptStatus(reply);
+                        if (phase == expectedPhase) phasePollUntil = 0;
                         if (firstFrame && (phase == PLAYING || phase == PAUSED) && width > 0 && height > 0) {
                             firstFrame = false;
                             Log.i("XrealStream", "First frame: " + width + "x" + height);

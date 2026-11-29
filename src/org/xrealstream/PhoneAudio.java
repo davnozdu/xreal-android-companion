@@ -4,31 +4,33 @@ import android.content.Context;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
-import android.media.audiofx.LoudnessEnhancer;
-import android.widget.Toast;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider;
+import androidx.media3.exoplayer.audio.ForwardingAudioSink;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 
 /** Continuous audio output through the Android audio system. Runs on the service's main thread. */
 final class PhoneAudio implements Player.Listener {
     private final ExoPlayer player;
-    private final Context context;
-    private LoudnessEnhancer enhancer;
-    private int gain;
-    private boolean boostUnavailable;
+    private final PcmGain gain = new PcmGain();
     private final AudioManager audioManager;
     private boolean preferPhone;
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
@@ -39,7 +41,7 @@ final class PhoneAudio implements Player.Listener {
     private final TracksListener tracksListener;
     private final Runnable onError;
     private boolean trackReady, playing, closed;
-    private long lastSeekAt;
+    private long lastSeekAt, resumedAt;
 
     private static final String TAG = "XSPA";
 
@@ -48,12 +50,32 @@ final class PhoneAudio implements Player.Listener {
     }
 
     PhoneAudio(Context context, MediaItem item, int track, long position, TracksListener tracksListener, Runnable onError) {
-        this.context = context;
         this.track = track;
         this.onError = onError;
         this.tracksListener = tracksListener;
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context) {
+            @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean playbackParams) {
+                AudioSink sink = new DefaultAudioSink.Builder(context)
+                        .setAudioProcessors(new AudioProcessor[]{gain})
+                        .setAudioTrackBufferSizeProvider(new DefaultAudioTrackBufferSizeProvider.Builder()
+                                .setMinPcmBufferDurationUs(120_000)
+                                .setMaxPcmBufferDurationUs(300_000)
+                                .build())
+                        .setEnableAudioTrackPlaybackParams(playbackParams)
+                        .build();
+                return new ForwardingAudioSink(sink) {
+                    @Override public boolean supportsFormat(Format format) {
+                        return getFormatSupport(format) != SINK_FORMAT_UNSUPPORTED;
+                    }
+
+                    @Override public int getFormatSupport(Format format) {
+                        // Decoded PCM runs through the gain stage on every Android output.
+                        return MimeTypes.AUDIO_RAW.equals(format.sampleMimeType)
+                                ? super.getFormatSupport(format) : SINK_FORMAT_UNSUPPORTED;
+                    }
+                };
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         player = new ExoPlayer.Builder(context, renderers).build();
         audioManager = context.getSystemService(AudioManager.class);
         audioManager.registerAudioDeviceCallback(devices, new Handler(Looper.getMainLooper()));
@@ -68,14 +90,18 @@ final class PhoneAudio implements Player.Listener {
 
     void play(boolean play) {
         playing = play;
-        player.setPlayWhenReady(play && trackReady);
+        boolean ready = play && trackReady;
+        if (ready && !player.getPlayWhenReady()) resumedAt = SystemClock.elapsedRealtime();
+        player.setPlayWhenReady(ready);
     }
 
     void sync(long position, long now, boolean seekable, boolean paused) {
-        long tolerance = paused ? 50 : 600;
+        // Preserve prepared audio through small timestamp differences when pausing or resuming.
+        long tolerance = paused ? 250 : 600;
+        long seekInterval = paused ? 650 : 2000;
         if (trackReady && player.getPlaybackState() == Player.STATE_READY &&
-                seekable && player.isCurrentMediaItemSeekable() &&
-                Math.abs(player.getCurrentPosition() - position) > tolerance && now - lastSeekAt > 650) {
+                (paused || now - resumedAt >= 900) && seekable && player.isCurrentMediaItemSeekable() &&
+                Math.abs(player.getCurrentPosition() - position) > tolerance && now - lastSeekAt > seekInterval) {
             Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + position);
             player.seekTo(position);
             lastSeekAt = now;
@@ -83,9 +109,7 @@ final class PhoneAudio implements Player.Listener {
     }
 
     void setGain(int level) {
-        if (gain == level) return;
-        gain = level;
-        applyGain(player.getAudioSessionId());
+        gain.setLevel(level);
     }
 
     void setPreferPhone(boolean preferred) {
@@ -155,33 +179,6 @@ final class PhoneAudio implements Player.Listener {
         if (hasAudio && target == null) Log.w(TAG, "No supported decoded audio tracks");
     }
 
-    @Override public void onAudioSessionIdChanged(int id) {
-        applyGain(id);
-    }
-
-    private void applyGain(int id) {
-        releaseGain();
-        if (gain == 0 || id == C.AUDIO_SESSION_ID_UNSET) return;
-        try {
-            enhancer = new LoudnessEnhancer(id);
-            enhancer.setTargetGain(gain * 600);
-            enhancer.setEnabled(true);
-        } catch (RuntimeException e) {
-            releaseGain();
-            if (!boostUnavailable) {
-                boostUnavailable = true;
-                Toast.makeText(context, "Усиление недоступно на этом аудиовыходе", Toast.LENGTH_SHORT).show();
-            }
-        }
-    }
-
-    private void releaseGain() {
-        if (enhancer != null) {
-            enhancer.release();
-            enhancer = null;
-        }
-    }
-
     @Override public void onPlayerError(PlaybackException error) {
         Log.i(TAG, "error " + error.getErrorCodeName() + ": " + error.getMessage());
         onError.run();
@@ -191,7 +188,6 @@ final class PhoneAudio implements Player.Listener {
         closed = true;
         audioManager.unregisterAudioDeviceCallback(devices);
         player.removeListener(this);
-        releaseGain();
         player.release();
     }
 }
