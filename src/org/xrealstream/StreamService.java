@@ -64,6 +64,9 @@ public final class StreamService extends Service {
     // через WAV-клипы) больше не должен перебивать нативный вывод через Android.
     static final String AUDIO_MODE = "audio_mode_native";
     static final int AUDIO_MODE_SUPPORTED = 0x100, WAITING_OLED = 0x200;
+    // Бит 0 — звук воспроизводит телефон (и отдаёт его в USB-гарнитуру очков),
+    // биты 1-2 — усиление.
+    static final int AUDIO_MODE_PHONE = 1;
     private static final String CHANNEL = "xreal.playback";
 
     static final class AudioTrack {
@@ -870,7 +873,12 @@ public final class StreamService extends Service {
                 width = Integer.parseInt(fields[5]);
                 height = Integer.parseInt(fields[6]);
                 seekable = fields.length >= 8 ? "1".equals(fields[7]) : duration > 0;
-                audioFlags = fields.length == 9 ? Integer.parseInt(fields[8]) : 0;
+                // Девятое поле статуса очков — это не флаги звука, а счётчик
+                // повторов (в структуре плеера поле называется reserved), и бит
+                // «звук через телефон» очки не выставляют никогда; команду AUDIO
+                // их плеер тоже не разбирает. Поэтому режим задаёт приложение:
+                // звук всегда идёт через телефон в USB-гарнитуру очков.
+                audioFlags = AUDIO_MODE_PHONE;
                 String[] labels = {"Запускаю видео на очках", "Воспроизводится в очках",
                         "Пауза", "Видео закончилось", "Воспроизведение остановлено",
                         "Не удалось воспроизвести видео"};
