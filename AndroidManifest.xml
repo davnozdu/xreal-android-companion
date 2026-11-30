@@ -13,6 +13,11 @@
     <queries>
         <package android:name="org.smarttube.phone.xreal" />
         <package android:name="org.smarttube.phone.xreal.beta" />
+        <!-- "Приложение в очки": list the launchable apps -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
     <application android:label="XREAL Stream" android:allowBackup="false"
                  android:icon="@drawable/ic_stream"

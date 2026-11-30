@@ -1,0 +1,246 @@
+package org.xrealstream;
+
+import android.content.Context;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Streams one Android app to the glasses: scrcpy-server (bundled, Apache 2.0) runs with root
+ * through su, creates a 1920x1080 virtual display, starts the app there and encodes it as raw
+ * H.264. The glasses read that stream from our HTTP server like any other video, in live mode
+ * (launcher "START ... LIVE"). The phone's own screen stays free.
+ *
+ * Measured with a Mac relay (2026-11-30): no visible lag; 1080p must stay at 30 fps (the
+ * glasses need ~28 ms per 1080p frame), so the server is capped at 30.
+ */
+final class AppMirror implements MediaHttp.Media {
+    static final String SCHEME = "xreal-app";
+    private static final String TAG = "XrealApp";
+    private static final String SERVER_VERSION = "5.0.1";
+    private static final String ASSET = "scrcpy-server.jar";
+    private static final String DEVICE_JAR = "/data/local/tmp/xreal-scrcpy.jar";
+    private static final int TYPE_START_APP = 16;
+    private static final Pattern DISPLAY = Pattern.compile("New display: .*\\(id=(\\d+)\\)");
+
+    private final String packageName;
+    private final String scid;
+    private Process server, shell;
+    private Writer shellInput;
+    private LocalServerSocket listener;
+    private LocalSocket video, control;
+    private volatile int displayId = -1;
+    private volatile boolean closed, ended;
+    private final Object sinkLock = new Object();
+    private OutputStream sink;
+    private Thread reader, waker;
+
+    AppMirror(Context context, String packageName) throws IOException, InterruptedException {
+        this.packageName = packageName;
+        scid = String.format(Locale.ROOT, "%08x", new SecureRandom().nextInt() & 0x7fffffff);
+        try {
+            start(context);
+        } catch (IOException | InterruptedException | RuntimeException error) {
+            close();
+            throw error;
+        }
+    }
+
+    static String packageOf(android.net.Uri uri) {
+        return SCHEME.equals(uri.getScheme()) ? uri.getSchemeSpecificPart() : null;
+    }
+
+    private void start(Context context) throws IOException, InterruptedException {
+        File jar = new File(context.getFilesDir(), ASSET);
+        try (InputStream in = context.getAssets().open(ASSET); OutputStream out = new FileOutputStream(jar)) {
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+        }
+        // One root shell for the whole session: copies the jar now, keeps the display awake later.
+        shell = new ProcessBuilder("su").redirectErrorStream(true).start();
+        shellInput = new OutputStreamWriter(shell.getOutputStream(), StandardCharsets.UTF_8);
+        drain(shell.getInputStream(), "su");
+        root("cp '" + jar.getAbsolutePath() + "' " + DEVICE_JAR + " && chmod 644 " + DEVICE_JAR
+                + " && chown 2000:2000 " + DEVICE_JAR);
+
+        listener = new LocalServerSocket("scrcpy_" + scid);
+        String command = "CLASSPATH=" + DEVICE_JAR + " app_process / com.genymobile.scrcpy.Server "
+                + SERVER_VERSION + " scid=" + scid + " log_level=info tunnel_forward=false"
+                + " audio=false control=true cleanup=true raw_stream=true video_codec=h264"
+                + " video_bit_rate=8000000 max_fps=30 new_display=1920x1080/240"
+                + " video_codec_options=i-frame-interval:int=2,prepend-sps-pps-to-idr-frames:int=1";
+        // scrcpy expects the shell user (its fake context is com.android.shell); fall back to
+        // plain root if this su cannot switch users.
+        for (String[] launch : new String[][]{{"su", "2000", "-c", command}, {"su", "-c", command}}) {
+            server = new ProcessBuilder(launch).redirectErrorStream(true).start();
+            drain(server.getInputStream(), "server");
+            video = accept(8000);
+            if (video != null) break;
+            server.destroy();
+            if (closed) throw new InterruptedException();
+            Log.w(TAG, "scrcpy-server did not connect as " + launch[1]);
+        }
+        if (video == null) throw new IOException("Нет root-доступа для трансляции приложения");
+        control = accept(4000);
+        if (control == null) throw new IOException("scrcpy: нет канала управления");
+        drain(control.getInputStream(), null);
+
+        byte[] name = packageName.getBytes(StandardCharsets.UTF_8);
+        if (name.length > 255) throw new IOException("Слишком длинное имя пакета");
+        OutputStream out = control.getOutputStream();
+        out.write(new byte[]{(byte)TYPE_START_APP, (byte)name.length});
+        out.write(name);
+        out.flush();
+
+        reader = new Thread(this::pump, "xreal-app-video");
+        reader.start();
+        // The virtual display has its own power group and screen timeout and gets no touches;
+        // wake it regularly so it does not go dark while the glasses show it.
+        waker = new Thread(this::keepAwake, "xreal-app-wake");
+        waker.setDaemon(true);
+        waker.start();
+    }
+
+    private LocalSocket accept(long timeoutMs) throws IOException {
+        LocalSocket[] result = new LocalSocket[1];
+        IOException[] failure = new IOException[1];
+        Thread acceptor = new Thread(() -> {
+            try { result[0] = listener.accept(); } catch (IOException e) { failure[0] = e; }
+        }, "xreal-app-accept");
+        acceptor.start();
+        try {
+            acceptor.join(timeoutMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (acceptor.isAlive()) {
+            // LocalServerSocket.accept cannot time out: reopen the listener under the same name.
+            listener.close();
+            try { acceptor.join(1000); } catch (InterruptedException ignored) {}
+            if (result[0] == null && !closed) listener = new LocalServerSocket("scrcpy_" + scid);
+        }
+        return result[0];
+    }
+
+    private void drain(InputStream input, String label) {
+        Thread thread = new Thread(() -> {
+            try (InputStream in = input) {
+                if (label == null) {
+                    byte[] buffer = new byte[4096];
+                    while (in.read(buffer) != -1) {}
+                    return;
+                }
+                BufferedReader lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                String line;
+                while ((line = lines.readLine()) != null) {
+                    Log.i(TAG, label + ": " + line);
+                    Matcher matcher = DISPLAY.matcher(line);
+                    if (matcher.find()) displayId = Integer.parseInt(matcher.group(1));
+                }
+            } catch (IOException | NumberFormatException ignored) {}
+        }, "xreal-app-log");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private synchronized void root(String line) throws IOException {
+        shellInput.write(line + "\n");
+        shellInput.flush();
+    }
+
+    private void keepAwake() {
+        while (!closed) {
+            try {
+                Thread.sleep(5000);
+                int id = displayId;
+                if (id > 0 && !closed) root("input -d " + id + " keyevent 224");
+            } catch (InterruptedException | IOException e) {
+                return;
+            }
+        }
+    }
+
+    private void pump() {
+        byte[] buffer = new byte[256 * 1024];
+        try (InputStream in = video.getInputStream()) {
+            int count;
+            while (!closed && (count = in.read(buffer)) != -1) {
+                OutputStream target;
+                synchronized (sinkLock) { target = sink; }
+                if (target == null) continue;   // nobody watching yet; SPS/PPS repeat at each IDR
+                try {
+                    target.write(buffer, 0, count);
+                    target.flush();
+                } catch (IOException e) {
+                    synchronized (sinkLock) {
+                        if (sink == target) sink = null;
+                        sinkLock.notifyAll();
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+        } finally {
+            synchronized (sinkLock) {
+                ended = true;
+                sinkLock.notifyAll();
+            }
+        }
+    }
+
+    @Override public boolean relay(String path, String suffix, String method, String range, OutputStream out)
+            throws IOException {
+        if (!suffix.isEmpty()) return false;
+        MediaHttp.headers(out, "200 OK", "Content-Type: video/h264\r\n");
+        if ("HEAD".equals(method)) return true;
+        synchronized (sinkLock) {
+            sink = out;   // a reconnect takes the stream over from the previous request
+            sinkLock.notifyAll();
+            try {
+                while (sink == out && !ended && !closed) sinkLock.wait(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (sink == out) sink = null;
+        }
+        return true;
+    }
+
+    public long length() { return 0; }
+    public String type() { return "video/h264"; }
+    public InputStream open(long offset) throws IOException { throw new IOException("Live stream"); }
+
+    @Override public void close() {
+        closed = true;
+        synchronized (sinkLock) { sinkLock.notifyAll(); }
+        for (AutoCloseable c : new AutoCloseable[]{control, video, listener}) {
+            if (c == null) continue;
+            try { c.close(); } catch (Exception ignored) {}
+        }
+        try {
+            if (shellInput != null) {
+                // The server exits when its sockets close; make sure, and restore its settings.
+                root("pkill -f 'scid=" + scid + "'");
+                root("exit");
+            }
+        } catch (IOException ignored) {}
+        if (server != null) server.destroy();
+        if (shell != null) shell.destroy();
+        if (waker != null) waker.interrupt();
+    }
+}

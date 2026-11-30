@@ -726,6 +726,11 @@ public final class StreamService extends Service {
         }
 
         private MediaHttp.Media prepareMedia() throws IOException, InterruptedException {
+            String app = AppMirror.packageOf(uri);
+            if (app != null) {
+                update(this, state(CONNECTING, "Запускаю приложение на виртуальном экране"));
+                return new AppMirror(StreamService.this, app);
+            }
             if (conversion == null) return AndroidMedia.open(StreamService.this, uri, mime);
             update(this, state(CONNECTING, "SCALE".equals(conversion)
                     ? "Готовлю видео в 1080p на телефоне" : "Преобразую кодек в H.264"));
@@ -775,8 +780,10 @@ public final class StreamService extends Service {
             try (MediaHttp.Media media = prepareMedia();
                  MediaHttp http = new MediaHttp(media, wireId)) {
                 if (stop) return null;
+                boolean app = media instanceof AppMirror;
                 MediaItem item = VideoFormat.item(uri, mime);
-                phoneMedia = audioUri != null ? MediaItem.fromUri(audioUri)
+                // An app plays its own sound on the phone; the glasses get only its picture.
+                phoneMedia = app ? null : audioUri != null ? MediaItem.fromUri(audioUri)
                         : conversion != null ? item : item.buildUpon().setUri(http.localUrl()).build();
                 update(this, state(CONNECTING, "Ожидаю очки по USB"));
                 failure = "Очки не найдены. Проверьте USB-кабель";
@@ -796,8 +803,9 @@ public final class StreamService extends Service {
                 // audio is prepared at the same position, then both start together. Starting
                 // the video at once left the audio ~0.5-1 s behind and the sync then seeked it
                 // twice (two audible hiccups at every start).
-                String start = " " + (restartPosition >= 0 ? restartPosition : startMs) + " 0 1";
-                holdForAudio = true;
+                String start = app ? " 0 0 0 LIVE"
+                        : " " + (restartPosition >= 0 ? restartPosition : startMs) + " 0 1";
+                holdForAudio = !app;
                 do {
                     try {
                         reply = transact("START", start);
@@ -815,6 +823,8 @@ public final class StreamService extends Service {
                     Thread.sleep(150);
                 } while (true);
                 Log.i("XrealStream", "START" + start + " -> " + reply);
+                if (app && reply.startsWith("ERR invalid"))
+                    throw new IOException("Обновите XREAL Launcher на очках: он не знает режим приложения");
                 if (!reply.startsWith("OK ")) throw new IOException("Очки не запустили плеер");
                 if (reply.split(" ").length < 9) {
                     // The legacy launcher answers once and then closes the socket.

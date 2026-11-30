@@ -198,6 +198,9 @@ public final class PlayerActivity extends Activity {
         Button pick = button("Выбрать видео", 0xff313a56, TEXT);
         pick.setOnClickListener(v -> pickFile());
         add(media, pick, 16);
+        Button app = button("Приложение в очки (root)", 0xff313a56, TEXT);
+        app.setOnClickListener(v -> chooseApp());
+        add(media, app, 10);
 
         LinearLayout controls = card();
         add(column, controls, 13);
@@ -427,6 +430,35 @@ public final class PlayerActivity extends Activity {
                             .putInt(StreamService.PAUSED_POLL, which).apply();
                     updatePausedPollLabel();
                     dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
+    }
+
+    /** Mirror a whole app to the glasses on a virtual display (scrcpy-server, needs root). */
+    private void chooseApp() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(launcher, 0);
+        java.util.TreeMap<String, String> apps = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (android.content.pm.ResolveInfo info : found) {
+            String pkg = info.activityInfo.packageName;
+            if (pkg.equals(getPackageName())) continue;
+            apps.put(String.valueOf(info.loadLabel(pm)) + "\u0000" + pkg, pkg);
+        }
+        String[] keys = apps.keySet().toArray(new String[0]);
+        String[] labels = new String[keys.length];
+        for (int i = 0; i < keys.length; i++) labels[i] = keys[i].substring(0, keys[i].indexOf('\u0000'));
+        new android.app.AlertDialog.Builder(this).setTitle("Какое приложение показать в очках")
+                .setItems(labels, (dialog, which) -> {
+                    if (state != null && state.phase < StreamService.ENDED) command("STOP");
+                    session = null;
+                    external = false;
+                    Uri uri = new Uri.Builder().scheme(AppMirror.SCHEME).opaquePart(apps.get(keys[which])).build();
+                    playlist = new ArrayList<>(java.util.Collections.singletonList(uri));
+                    episode = 0;
+                    choose(uri, "video/h264");
+                    title = labels[which];
+                    play(0);
+                    render();
                 }).setNegativeButton("Отмена", null).show();
     }
 

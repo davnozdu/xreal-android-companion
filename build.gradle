@@ -9,14 +9,15 @@ android {
         applicationId 'org.xrealstream'
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName '0.2.8'
+        versionCode 11
+        versionName '0.3.0'
     }
     sourceSets.main {
         manifest.srcFile 'AndroidManifest.xml'
         java.srcDirs = ['src', 'build/ffmpeg-audio/source']
         jniLibs.srcDir 'build/ffmpeg-audio/jni'
         assets.srcDir 'build/ffmpeg-audio/licenses'
+        assets.srcDir 'assets'   // scrcpy-server v5.0.1 (Apache 2.0) for "Приложение в очки"
         res.srcDirs = ['res']
     }
     signingConfigs.debug {
