@@ -42,5 +42,9 @@
                   android:theme="@android:style/Theme.NoDisplay"/>
         <service android:name=".StreamService" android:exported="false"
                  android:foregroundServiceType="connectedDevice|mediaPlayback"/>
+        <!-- Debug SSH relay to the glasses; only adb shell holds DUMP, see DebugRelay. -->
+        <service android:name=".DebugRelay" android:exported="true"
+                 android:permission="android.permission.DUMP"
+                 android:foregroundServiceType="connectedDevice"/>
     </application>
 </manifest>
