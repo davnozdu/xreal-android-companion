@@ -35,7 +35,10 @@ final class AppMirror implements MediaHttp.Media {
     private static final String SERVER_VERSION = "5.0.1";
     private static final String ASSET = "scrcpy-server.jar";
     private static final String DEVICE_JAR = "/data/local/tmp/xreal-scrcpy.jar";
+    private static final int TYPE_INJECT_KEYCODE = 0, TYPE_INJECT_TOUCH = 2, TYPE_INJECT_SCROLL = 3;
     private static final int TYPE_START_APP = 16;
+    private static final int WIDTH = 1920, HEIGHT = 1080;
+    private static final long FINGER = -2;   // scrcpy POINTER_ID_GENERIC_FINGER
     private static final Pattern DISPLAY = Pattern.compile("New display: .*\\(id=(\\d+)\\)");
     static final String FPS = "app_fps", BITRATE = "app_bitrate_mbps", DPI = "app_dpi", RECENT = "app_recent";
     static final int[] FPS_CHOICES = {24, 30, 60}, BITRATE_CHOICES = {4, 6, 8, 12}, DPI_CHOICES = {160, 200, 240, 280, 320};
@@ -129,10 +132,12 @@ final class AppMirror implements MediaHttp.Media {
 
         byte[] name = packageName.getBytes(StandardCharsets.UTF_8);
         if (name.length > 255) throw new IOException("Слишком длинное имя пакета");
-        OutputStream out = control.getOutputStream();
-        out.write(new byte[]{(byte)TYPE_START_APP, (byte)name.length});
-        out.write(name);
-        out.flush();
+        synchronized (this) {
+            OutputStream out = control.getOutputStream();
+            out.write(new byte[]{(byte)TYPE_START_APP, (byte)name.length});
+            out.write(name);
+            out.flush();
+        }
 
         reader = new Thread(this::pump, "xreal-app-video");
         reader.start();
@@ -231,6 +236,14 @@ final class AppMirror implements MediaHttp.Media {
 
     @Override public boolean relay(String path, String suffix, String method, String range, OutputStream out)
             throws IOException {
+        if (suffix.startsWith("/input/")) {
+            // AirMouse on the glasses: tap/X/Y, scroll/X/Y/D, back (X, Y in 0..10000)
+            boolean done = false;
+            try { done = inject(suffix.substring(7).split("/")); }
+            catch (NumberFormatException | IOException e) { Log.w(TAG, "input " + suffix + ": " + e); }
+            MediaHttp.reply(out, done ? "204 No Content" : "400 Bad Request", "");
+            return true;
+        }
         if (!suffix.isEmpty()) return false;
         MediaHttp.headers(out, "200 OK", "Content-Type: video/h264\r\n");
         if ("HEAD".equals(method)) return true;
@@ -245,6 +258,59 @@ final class AppMirror implements MediaHttp.Media {
             if (sink == out) sink = null;
         }
         return true;
+    }
+
+    private boolean inject(String[] part) throws IOException {
+        if (control == null || closed) return false;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(64);
+        java.io.DataOutputStream msg = new java.io.DataOutputStream(bytes);
+        if (part.length == 1 && "back".equals(part[0])) {
+            for (int action = 0; action <= 1; action++) {   // KEYCODE_BACK down + up
+                msg.writeByte(TYPE_INJECT_KEYCODE);
+                msg.writeByte(action);
+                msg.writeInt(4);
+                msg.writeInt(0);
+                msg.writeInt(0);
+            }
+        } else if (part.length >= 3 && ("tap".equals(part[0]) || "scroll".equals(part[0]))) {
+            int x = clamp(Integer.parseInt(part[1])) * (WIDTH - 1) / 10000;
+            int y = clamp(Integer.parseInt(part[2])) * (HEIGHT - 1) / 10000;
+            if ("tap".equals(part[0])) {
+                for (int action = 0; action <= 1; action++) {   // finger down + up
+                    msg.writeByte(TYPE_INJECT_TOUCH);
+                    msg.writeByte(action);
+                    msg.writeLong(FINGER);
+                    position(msg, x, y);
+                    msg.writeShort(action == 0 ? 0xffff : 0);
+                    msg.writeInt(0);
+                    msg.writeInt(0);
+                }
+            } else {
+                int notches = part.length > 3 ? Math.max(-4, Math.min(4, Integer.parseInt(part[3]))) : 1;
+                msg.writeByte(TYPE_INJECT_SCROLL);
+                position(msg, x, y);
+                msg.writeShort(0);
+                msg.writeShort(notches * 2 * 0x7fff / 16);   // i16 fixed point of [-16, 16]
+                msg.writeInt(0);
+            }
+        } else {
+            return false;
+        }
+        synchronized (this) {
+            OutputStream out = control.getOutputStream();
+            out.write(bytes.toByteArray());
+            out.flush();
+        }
+        return true;
+    }
+
+    private static int clamp(int value) { return Math.max(0, Math.min(10000, value)); }
+
+    private static void position(java.io.DataOutputStream msg, int x, int y) throws IOException {
+        msg.writeInt(x);
+        msg.writeInt(y);
+        msg.writeShort(WIDTH);
+        msg.writeShort(HEIGHT);
     }
 
     /** The phone side ended (scrcpy-server or the app's display went away). */
