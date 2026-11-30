@@ -513,9 +513,19 @@ public final class PlayerActivity extends Activity {
     }
 
     private void chooseAppSettings() {
-        String[] items = {"Частота кадров", "Битрейт", "Масштаб интерфейса (dpi)"};
+        android.content.SharedPreferences prefs = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE);
+        boolean blank = prefs.getInt(AppMirror.BLANK, 1) == 1, remote = prefs.getInt(RemoteInput.MODE, 1) == 1;
+        String[] items = {"Частота кадров", "Битрейт", "Масштаб интерфейса (dpi)",
+                "Экран телефона: " + (blank ? "гасить (кнопка питания включает)" : "не трогать"),
+                "Пульт/геймпад Bluetooth: " + (remote ? "в очки" : "выкл")};
         new android.app.AlertDialog.Builder(this).setTitle("Трансляция приложения (со следующего запуска)")
                 .setItems(items, (dialog, which) -> {
+                    if (which >= 3) {
+                        String key = which == 3 ? AppMirror.BLANK : RemoteInput.MODE;
+                        prefs.edit().putInt(key, (which == 3 ? blank : remote) ? 0 : 1).apply();
+                        chooseAppSettings();
+                        return;
+                    }
                     String key = which == 0 ? AppMirror.FPS : which == 1 ? AppMirror.BITRATE : AppMirror.DPI;
                     int[] values = which == 0 ? AppMirror.FPS_CHOICES : which == 1 ? AppMirror.BITRATE_CHOICES
                             : AppMirror.DPI_CHOICES;

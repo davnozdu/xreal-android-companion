@@ -36,7 +36,8 @@ final class AppMirror implements MediaHttp.Media {
     private static final String ASSET = "scrcpy-server.jar";
     private static final String DEVICE_JAR = "/data/local/tmp/xreal-scrcpy.jar";
     private static final int TYPE_INJECT_KEYCODE = 0, TYPE_INJECT_TOUCH = 2, TYPE_INJECT_SCROLL = 3;
-    private static final int TYPE_START_APP = 16;
+    private static final int TYPE_START_APP = 16, TYPE_SET_DISPLAY_POWER = 10;
+    static final String BLANK = "app_blank_phone";   // 1 = turn the phone panel off while mirroring
     private static final int WIDTH = 1920, HEIGHT = 1080;
     private static final long FINGER = -2;   // scrcpy POINTER_ID_GENERIC_FINGER
     private static final Pattern DISPLAY = Pattern.compile("New display: .*\\(id=(\\d+)\\)");
@@ -76,9 +77,15 @@ final class AppMirror implements MediaHttp.Media {
     private final Object sinkLock = new Object();
     private OutputStream sink;
     private Thread reader, waker;
+    private final Context context;
+    private android.os.PowerManager.WakeLock awake;
+    private android.content.BroadcastReceiver powerKey;
+    private volatile boolean blanked;
+    private RemoteInput remote;
 
     AppMirror(Context context, String packageName) throws IOException, InterruptedException {
         this.packageName = packageName;
+        this.context = context.getApplicationContext();
         scid = String.format(Locale.ROOT, "%08x", new SecureRandom().nextInt() & 0x7fffffff);
         try {
             start(context);
@@ -141,11 +148,15 @@ final class AppMirror implements MediaHttp.Media {
 
         reader = new Thread(this::pump, "xreal-app-video");
         reader.start();
-        // The virtual display has its own power group and screen timeout and gets no touches;
-        // wake it regularly so it does not go dark while the glasses show it.
-        waker = new Thread(this::keepAwake, "xreal-app-wake");
-        waker.setDaemon(true);
-        waker.start();
+        keepAwake();
+        if (RemoteInput.enabled(context)) {
+            try {
+                remote = new RemoteInput(context, this::injectKey);
+                remote.start();
+            } catch (IOException e) {
+                Log.w(TAG, "remote input unavailable: " + e);
+            }
+        }
     }
 
     private LocalSocket accept(long timeoutMs) throws IOException {
@@ -195,15 +206,77 @@ final class AppMirror implements MediaHttp.Media {
         shellInput.flush();
     }
 
+    /**
+     * On this phone the virtual display stays in display group 0 (FLAG_OWN_DISPLAY_GROUP has no
+     * effect), so it goes dark with the phone's screen. Keep the system awake instead and turn
+     * only the phone's panel off (scrcpy SET_DISPLAY_POWER, like --turn-screen-off). The power
+     * key then toggles the phone's panel; the mirrored app keeps running either way.
+     */
     private void keepAwake() {
-        while (!closed) {
-            try {
-                Thread.sleep(5000);
-                int id = displayId;
-                if (id > 0 && !closed) root("input -d " + id + " keyevent 224");
-            } catch (InterruptedException | IOException e) {
-                return;
+        android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        @SuppressWarnings("deprecation")
+        int level = android.os.PowerManager.SCREEN_DIM_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP;
+        awake = power.newWakeLock(level, "XREAL Stream:app mirror");
+        awake.acquire();
+        boolean blank = context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).getInt(BLANK, 1) == 1;
+        powerKey = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, android.content.Intent intent) {
+                if (closed) return;
+                boolean wasBlanked = blanked;
+                new Thread(() -> {
+                    try {
+                        root("input keyevent 224");   // the power key put everything to sleep: wake
+                        if (!wasBlanked) {
+                            Thread.sleep(600);
+                            setPanel(false);
+                        } else {
+                            blanked = false;
+                        }
+                    } catch (IOException | InterruptedException ignored) {}
+                }, "xreal-app-power").start();
             }
+        };
+        context.registerReceiver(powerKey, new android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF));
+        waker = new Thread(() -> {
+            try {
+                if (blank) {
+                    Thread.sleep(1500);
+                    setPanel(false);
+                }
+                // Android may power the panel back on (dimming, brightness); turn it off again.
+                while (!closed) {
+                    Thread.sleep(10000);
+                    if (blanked && !closed) setPanel(false);
+                }
+            } catch (InterruptedException | IOException ignored) {}
+        }, "xreal-app-panel");
+        waker.setDaemon(true);
+        waker.start();
+    }
+
+    private void setPanel(boolean on) throws IOException {
+        if (control == null || closed && !on) return;
+        synchronized (this) {
+            OutputStream out = control.getOutputStream();
+            out.write(new byte[]{(byte) TYPE_SET_DISPLAY_POWER, (byte) (on ? 1 : 0)});
+            out.flush();
+        }
+        blanked = !on;
+    }
+
+    private void injectKey(int keycode, int action) throws IOException {
+        if (control == null || closed) return;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(14);
+        java.io.DataOutputStream msg = new java.io.DataOutputStream(bytes);
+        msg.writeByte(TYPE_INJECT_KEYCODE);
+        msg.writeByte(action);
+        msg.writeInt(keycode);
+        msg.writeInt(0);
+        msg.writeInt(0);
+        synchronized (this) {
+            OutputStream out = control.getOutputStream();
+            out.write(bytes.toByteArray());
+            out.flush();
         }
     }
 
@@ -323,7 +396,15 @@ final class AppMirror implements MediaHttp.Media {
     public InputStream open(long offset) throws IOException { throw new IOException("Live stream"); }
 
     @Override public void close() {
+        if (remote != null) remote.close();
+        if (blanked) {
+            try { setPanel(true); } catch (IOException ignored) {}
+        }
         closed = true;
+        if (powerKey != null) {
+            try { context.unregisterReceiver(powerKey); } catch (IllegalArgumentException ignored) {}
+        }
+        if (awake != null && awake.isHeld()) awake.release();
         synchronized (sinkLock) { sinkLock.notifyAll(); }
         for (AutoCloseable c : new AutoCloseable[]{control, video, listener}) {
             if (c == null) continue;
