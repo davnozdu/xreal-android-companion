@@ -261,9 +261,22 @@ final class AppMirror implements MediaHttp.Media {
                     setPanel(false);
                 }
                 // Android may power the panel back on (dimming, brightness); turn it off again.
+                // Also log the battery current: the glasses run on the phone's USB power, so it
+                // is the whole system's draw (run-as org.xrealstream cat files/app-mirror.log).
+                android.os.BatteryManager battery =
+                        (android.os.BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
                 while (!closed) {
                     Thread.sleep(10000);
                     if (blanked && !closed) setPanel(false);
+                    if (battery != null) {
+                        android.content.Intent state = context.registerReceiver(null,
+                                new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+                        int mv = state == null ? 0 : state.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, 0);
+                        log("power: current_ua=" + battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                                + " avg_ua=" + battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+                                + " mv=" + mv + " level=" + battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                                + " panel=" + (blanked ? "off" : "on"));
+                    }
                 }
             } catch (InterruptedException | IOException ignored) {}
         }, "xreal-app-panel");
