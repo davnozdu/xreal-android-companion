@@ -63,6 +63,8 @@ public final class StreamService extends Service {
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
     private static final long RELEASE_PAUSED_AUDIO_MS = 30_000;
     private static final long AUDIO_HOLD_MS = 4000;
+    /** Longest a resume or a resync waits for the audio before the video goes on anyway */
+    private static final long RESYNC_HOLD_MS = 6000;
     private static final long AUDIO_RETRY_WINDOW_MS = 30_000;
     private static final long RESUME_RECOVERY_WINDOW_MS = 15_000;
     private static final String REOPEN_AFTER_PAUSE = "REOPEN_AFTER_PAUSE";
@@ -254,6 +256,17 @@ public final class StreamService extends Service {
             return;
         }
         if ("RESUME".equals(command)) keepCpuAwake(true);
+        if ("RESUME".equals(command) && !resumingFromHold && current != null && current.phoneOutput
+                && current.phase == PAUSED && (phoneAudio == null || !phoneAudio.isAlignedReady())) {
+            // The phone's audio is not ready at the paused position (released after a long
+            // pause, or still seeking): keep the video paused until it is, then start both.
+            Log.i("XrealStream", "resume held until the audio is aligned");
+            active.audioPausedAt = 0;
+            active.holdOwn = true;
+            active.holdUntil = SystemClock.elapsedRealtime() + RESYNC_HOLD_MS;
+            active.holdForAudio = true;
+            return;
+        }
         if ("PAUSE".equals(command) || "RESUME".equals(command)) {
             active.requestedPhase = "PAUSE".equals(command) ? PAUSED : PLAYING;
             active.phaseRequestUntil = SystemClock.elapsedRealtime() + PHASE_REQUEST_TIMEOUT_MS;
@@ -277,6 +290,17 @@ public final class StreamService extends Service {
             if (phoneAudio != null) phoneAudio.play(false);
         }
         active.command(command);
+    }
+
+    private boolean resumingFromHold;
+
+    private void resumeNow() {
+        resumingFromHold = true;
+        try {
+            controlPlayback("RESUME");
+        } finally {
+            resumingFromHold = false;
+        }
     }
 
     private boolean moveEpisode(int delta) {
@@ -380,7 +404,7 @@ public final class StreamService extends Service {
         boolean pendingResume = now < session.phaseRequestUntil && session.requestedPhase == PLAYING;
         if (state.phase == PAUSED && !pendingResume) {
             if (session.audioPausedAt == 0) session.audioPausedAt = now;
-            if (now - session.audioPausedAt >= RELEASE_PAUSED_AUDIO_MS) {
+            if (!session.holdForAudio && now - session.audioPausedAt >= RELEASE_PAUSED_AUDIO_MS) {
                 closePhoneAudio();
                 session.phoneAudioFailed = false;
                 session.phoneAudioRetryAt = 0;
@@ -414,8 +438,19 @@ public final class StreamService extends Service {
         // A resume is started on the phone when it is sent, not when the glasses confirm it.
         boolean shouldPlay = (state.phase == PLAYING || pendingResume) && !pendingPause && !pendingSeek;
         phoneAudio.play(shouldPlay);
-        if (!pendingPause && !pendingSeek && !(pendingResume && state.phase == PAUSED))
-            phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
+        if (!pendingPause && !pendingSeek && !(pendingResume && state.phase == PAUSED)
+                && phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED)
+                && !session.holdForAudio) {
+            // Far out of sync while playing: pause the glasses, align the audio, start both.
+            Log.i("XrealStream", "resync: pausing the video until the audio is aligned");
+            session.holdOwn = true;
+            session.holdUntil = now + RESYNC_HOLD_MS;
+            session.holdForAudio = true;
+            session.requestedPhase = PAUSED;
+            session.phaseRequestUntil = now + PHASE_REQUEST_TIMEOUT_MS;
+            phoneAudio.play(false);
+            session.command("PAUSE");
+        }
     }
 
     private void recoverPhoneAudio(Session session, PhoneAudio source, PlaybackException error) {
@@ -519,7 +554,9 @@ public final class StreamService extends Service {
         volatile boolean cancelled, stop;
         /** Started paused; resume once the phone's audio is ready (or after AUDIO_HOLD_MS) */
         volatile boolean holdForAudio;
-        long holdUntil;
+        /** The hold was started by us (resume or resync), not the start of the session */
+        volatile boolean holdOwn;
+        volatile long holdUntil;
         volatile Thread thread;
         volatile DatagramSocket discovery;
         volatile Socket control;
@@ -810,20 +847,22 @@ public final class StreamService extends Service {
                         }
                         if (holdForAudio && !firstFrame && phase == PAUSED) {
                             PhoneAudio audio = phoneAudio;
-                            boolean userPaused = SystemClock.elapsedRealtime() < phaseRequestUntil
+                            boolean userPaused = !holdOwn && SystemClock.elapsedRealtime() < phaseRequestUntil
                                     && requestedPhase == PAUSED;
+                            boolean aligned = audio != null && audio.isAlignedReady();
                             if (userPaused) {
                                 holdForAudio = false;
-                            } else if ((audio != null && audio.isReadyToStart())
-                                    || SystemClock.elapsedRealtime() >= holdUntil) {
+                            } else if (aligned || SystemClock.elapsedRealtime() >= holdUntil) {
                                 holdForAudio = false;
-                                Log.i("XrealStream", "audio " + (audio != null && audio.isReadyToStart()
-                                        ? "ready" : "not ready in time") + ": starting the video");
+                                Log.i("XrealStream", "audio " + (aligned ? "aligned" : "not ready in time")
+                                        + ": starting the video");
                                 main.post(() -> {
-                                    if (active == this) controlPlayback("RESUME");
+                                    if (active != this) return;
+                                    holdOwn = false;
+                                    resumeNow();
                                 });
                             }
-                        } else if (phase == PLAYING) {
+                        } else if (phase == PLAYING && !holdOwn) {
                             holdForAudio = false;
                         }
                         if (media instanceof ScaledMedia) ((ScaledMedia) media).setPaused(phase == PAUSED);

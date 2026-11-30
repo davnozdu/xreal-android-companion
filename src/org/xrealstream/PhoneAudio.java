@@ -45,6 +45,8 @@ final class PhoneAudio implements Player.Listener {
     private boolean trackReady, playing, closed;
     /** Prepared at the requested position with the track chosen: starting now is immediate */
     private volatile boolean readyToStart;
+    /** Paused, prepared and within 150 ms of the glasses' position: a resume starts in sync */
+    private volatile boolean alignedReady;
     private long lastSeekAt, resumedAt;
     private float speed = 1f;
     private boolean seekPending, seekWhilePlaying;
@@ -109,40 +111,43 @@ final class PhoneAudio implements Player.Listener {
         player.setPlayWhenReady(ready);
     }
 
-    void sync(long position, long now, boolean seekable, boolean paused) {
-        // position is the video position on the glasses as of this status (the launcher
-        // extrapolates it to the reply time). A seek while paused is silent, so match
-        // closely then; while playing, large offsets seek and small ones are pulled in
-        // by playing the audio a few percent faster or slower, without a gap.
+    /**
+     * position: the glasses' video position as of this status (the launcher extrapolates
+     * it to the reply time). Paused: the audio is moved to it exactly (a seek then is
+     * silent). Playing: small offsets are pulled in by playing a few percent faster or
+     * slower; a large one returns true and the caller pauses the glasses until the audio
+     * is aligned, because seeking a network source while the video runs takes 2-3 s and
+     * never caught up (sound in bursts for ~10 s).
+     */
+    boolean sync(long position, long now, boolean seekable, boolean paused) {
         boolean ready = trackReady && player.getPlaybackState() == Player.STATE_READY;
         if (seekPending && now - lastSeekAt > 10_000) seekPending = false;
-        // While a seek is buffering the audio position stands still: judging the offset then
-        // looked like a growing lag and seeked again, forever, on network sources.
+        if (!paused) alignedReady = false;
         if (seekPending || paused || !ready || now - resumedAt < 900) setSpeed(1f);
-        if (seekPending || !ready || (!paused && (now - resumedAt < 900 || now - settledAt < 900))) return;
+        if (seekPending || !ready) return false;
         long drift = player.getCurrentPosition() - position;
-        long tolerance = paused ? 60 : 600;
-        long seekInterval = paused ? 650 : 2000;
-        if (seekable && player.isCurrentMediaItemSeekable() &&
-                Math.abs(drift) > tolerance && now - lastSeekAt > seekInterval) {
-            // Playing: aim where the video will be when the audio has buffered and started.
-            long target = paused ? position : position + seekLatency;
-            Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + target + " (lead " + (paused ? 0 : seekLatency) + " ms)");
-            player.seekTo(target);
-            lastSeekAt = now;
-            seekPending = true;
-            seekWhilePlaying = !paused;
-            setSpeed(1f);
-            return;
+        if (paused) {
+            if (Math.abs(drift) > 60 && seekable && player.isCurrentMediaItemSeekable() && now - lastSeekAt > 300) {
+                Log.i(TAG, "align " + player.getCurrentPosition() + " -> " + position);
+                player.seekTo(position);
+                lastSeekAt = now;
+                seekPending = true;
+                alignedReady = false;
+                return false;
+            }
+            alignedReady = Math.abs(drift) <= 150 || !seekable;
+            return false;
         }
-        if (paused) return;
+        if (now - resumedAt < 900 || now - settledAt < 900) return false;
         long magnitude = Math.abs(drift);
+        if (magnitude > 600) return seekable && player.isCurrentMediaItemSeekable();
         if (magnitude <= 15) setSpeed(1f);
         else if (magnitude > 40 || speed != 1f) {
             // Audio behind the video (drift < 0) plays faster; 8% for large offsets.
             float step = magnitude > 250 ? 0.08f : 0.04f;
             setSpeed(drift < 0 ? 1f + step : 1f - step);
         }
+        return false;
     }
 
     private void setSpeed(float value) {
@@ -207,6 +212,11 @@ final class PhoneAudio implements Player.Listener {
     /** Any thread: the worker waits for this before letting the glasses start the video. */
     boolean isReadyToStart() {
         return readyToStart;
+    }
+
+    /** Any thread: prepared at the glasses' paused position (updated by sync while paused). */
+    boolean isAlignedReady() {
+        return alignedReady;
     }
 
     @Override public void onTracksChanged(Tracks tracks) {
