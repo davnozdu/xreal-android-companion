@@ -415,6 +415,13 @@ final class AppMirror implements MediaHttp.Media {
 
     @Override public void close() {
         if (remote != null) remote.close();
+        // Removing the display destroys the app's window, but its player (YouTube etc.) keeps
+        // playing in the background on the phone: pause it first.
+        try {
+            injectKey(127, 0);   // KEYCODE_MEDIA_PAUSE
+            injectKey(127, 1);
+            Thread.sleep(200);
+        } catch (IOException | InterruptedException ignored) {}
         if (blanked) {
             try { setPanel(true); } catch (IOException ignored) {}
         }
