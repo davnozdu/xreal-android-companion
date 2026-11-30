@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider;
 import androidx.media3.exoplayer.audio.ForwardingAudioSink;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 
 /** Continuous audio output through the Android audio system. Runs on the service's main thread. */
@@ -46,6 +47,8 @@ final class PhoneAudio implements Player.Listener {
     private volatile boolean readyToStart;
     private long lastSeekAt, resumedAt;
     private float speed = 1f;
+    private boolean seekPending, seekWhilePlaying;
+    private long settledAt, seekLatency = 300;
 
     private static final String TAG = "XSPA";
 
@@ -81,7 +84,13 @@ final class PhoneAudio implements Player.Listener {
                 };
             }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
-        player = new ExoPlayer.Builder(context, renderers).build();
+        // Start on a quarter second of sound (0.5 s after a rebuffer) instead of ExoPlayer's
+        // 2.5 s: network sources (YouTube) otherwise took ~3.7 s to sound after every seek.
+        player = new ExoPlayer.Builder(context, renderers)
+                .setLoadControl(new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(2000, 30_000, 250, 500)
+                        .build())
+                .build();
         audioManager = context.getSystemService(AudioManager.class);
         audioManager.registerAudioDeviceCallback(devices, new Handler(Looper.getMainLooper()));
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -106,20 +115,27 @@ final class PhoneAudio implements Player.Listener {
         // closely then; while playing, large offsets seek and small ones are pulled in
         // by playing the audio a few percent faster or slower, without a gap.
         boolean ready = trackReady && player.getPlaybackState() == Player.STATE_READY;
-        if (paused || !ready || now - resumedAt < 900) setSpeed(1f);
-        if (!ready || (!paused && now - resumedAt < 900)) return;
+        if (seekPending && now - lastSeekAt > 10_000) seekPending = false;
+        // While a seek is buffering the audio position stands still: judging the offset then
+        // looked like a growing lag and seeked again, forever, on network sources.
+        if (seekPending || paused || !ready || now - resumedAt < 900) setSpeed(1f);
+        if (seekPending || !ready || (!paused && (now - resumedAt < 900 || now - settledAt < 900))) return;
         long drift = player.getCurrentPosition() - position;
         long tolerance = paused ? 60 : 600;
         long seekInterval = paused ? 650 : 2000;
         if (seekable && player.isCurrentMediaItemSeekable() &&
                 Math.abs(drift) > tolerance && now - lastSeekAt > seekInterval) {
-            Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + position);
-            player.seekTo(position);
+            // Playing: aim where the video will be when the audio has buffered and started.
+            long target = paused ? position : position + seekLatency;
+            Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + target + " (lead " + (paused ? 0 : seekLatency) + " ms)");
+            player.seekTo(target);
             lastSeekAt = now;
+            seekPending = true;
+            seekWhilePlaying = !paused;
             setSpeed(1f);
             return;
         }
-        if (paused || now - lastSeekAt < 900) return;
+        if (paused) return;
         long magnitude = Math.abs(drift);
         if (magnitude <= 15) setSpeed(1f);
         else if (magnitude > 40 || speed != 1f) {
@@ -171,6 +187,17 @@ final class PhoneAudio implements Player.Listener {
 
     @Override public void onPlaybackStateChanged(int state) {
         updateReady();
+        if (state == Player.STATE_READY && seekPending) {
+            long now = SystemClock.elapsedRealtime();
+            seekPending = false;
+            settledAt = now;
+            if (seekWhilePlaying) {
+                // How long a seek takes to play again on this source (network or local file).
+                long took = Math.min(3000, now - lastSeekAt);
+                seekLatency = (seekLatency * 2 + took) / 3;
+                Log.i(TAG, "seek ready in " + took + " ms, lead now " + seekLatency + " ms");
+            }
+        }
     }
 
     private void updateReady() {
