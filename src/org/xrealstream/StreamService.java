@@ -619,6 +619,8 @@ public final class StreamService extends Service {
         List<AudioTrack> audioTracks = Collections.emptyList();
         List<AudioTrack> reportedTracks = Collections.emptyList();
         boolean reportedTracksLoaded;
+        /** App mirroring: the last attempt broke (not stopped by the user), start it again */
+        volatile boolean appReconnect;
 
         Session(Intent intent) {
             id = intent.getStringExtra("id");
@@ -752,15 +754,32 @@ public final class StreamService extends Service {
 
         void run() {
             thread = Thread.currentThread();
+            boolean app = AppMirror.packageOf(uri) != null;
+            int reconnects = 0;
             try {
                 while (!stop) {
                     parkControl();
                     persistentControl = true;
                     wireId = UUID.randomUUID().toString().replace("-", "");
+                    appReconnect = false;
+                    long attemptStart = SystemClock.elapsedRealtime();
                     String retry = runAttempt();
+                    if (retry == null && app && appReconnect && !stop && !cancelled) {
+                        // A mirrored app should not just vanish from the glasses: start it again,
+                        // a few times in a row at most (a session that ran 30 s resets the count).
+                        if (SystemClock.elapsedRealtime() - attemptStart > 30000) reconnects = 0;
+                        if (++reconnects <= 5) {
+                            Log.i("XrealStream", "app stream lost, reconnecting (" + reconnects + ")");
+                            update(this, state(CONNECTING, "Связь прервалась, переподключаю…"));
+                            for (int i = 0; i < 15 && !stop; i++) Thread.sleep(100);
+                            continue;
+                        }
+                    }
                     if (retry == null) break;
                     if (!REOPEN_AFTER_PAUSE.equals(retry)) conversion = retry;
                 }
+            } catch (InterruptedException ignored) {
+                Thread.interrupted();
             } finally {
                 parkControl();
                 thread = null;
@@ -919,6 +938,10 @@ public final class StreamService extends Service {
                         }
                         if (media instanceof ScaledMedia) ((ScaledMedia) media).setPaused(phase == PAUSED);
                         if (phase >= ENDED) {
+                            // The player quitting on its own (long press) is the user's choice;
+                            // an error or the phone's stream running dry is not.
+                            if (media instanceof AppMirror &&
+                                    (phase == ERROR || ((AppMirror) media).streamEnded())) appReconnect = true;
                             terminal = true;
                             return null;
                         }
@@ -946,6 +969,9 @@ public final class StreamService extends Service {
             } catch (IOException | RuntimeException e) {
                 Log.i("XrealStream", "attempt failed: " + failure + " / "
                         + e.getClass().getSimpleName() + ": " + e.getMessage());
+                // Root refused or the launcher is too old will not fix itself; anything else may.
+                if (AppMirror.packageOf(uri) != null && !(e.getMessage() != null &&
+                        (e.getMessage().contains("root") || e.getMessage().contains("Обновите")))) appReconnect = true;
                 if (!stop && !cancelled) {
                     update(this, state(ERROR, e instanceof SecurityException ?
                             "Android не разрешил чтение файла" : failure));

@@ -247,6 +247,11 @@ final class AppMirror implements MediaHttp.Media {
         return true;
     }
 
+    /** The phone side ended (scrcpy-server or the app's display went away). */
+    boolean streamEnded() {
+        synchronized (sinkLock) { return ended; }
+    }
+
     public long length() { return 0; }
     public String type() { return "video/h264"; }
     public InputStream open(long offset) throws IOException { throw new IOException("Live stream"); }
