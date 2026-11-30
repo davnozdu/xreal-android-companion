@@ -10,11 +10,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,6 +34,25 @@ final class RemoteMedia implements MediaHttp.Media {
         }
     };
     private final Set<HttpURLConnection> requests = ConcurrentHashMap.newKeySet();
+    /** Fragments the glasses already played or is about to: the next request hits memory
+     *  instead of a fresh CDN round trip, which is what made playback stutter. */
+    private static final int CACHE_ENTRIES = 6;
+    private static final int CACHE_BYTES = 6 * 1024 * 1024;
+    private final Map<String, byte[]> cache = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            int total = 0;
+            for (byte[] body : values()) total += body.length;
+            return size() > CACHE_ENTRIES || total > CACHE_BYTES;
+        }
+    };
+    /** Segment order of the last media playlist seen, so the prefetcher knows "next". */
+    private final Map<String, List<String>> order = new HashMap<>();
+    private final Map<String, String> parents = new HashMap<>();
+    private final ExecutorService prefetch = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "xreal-prefetch");
+        thread.setDaemon(true);
+        return thread;
+    });
     private volatile boolean closed;
 
     RemoteMedia(URI origin) { this.origin = origin; }
@@ -42,6 +66,18 @@ final class RemoteMedia implements MediaHttp.Media {
         URI url;
         synchronized (links) { url = suffix.isEmpty() ? origin : links.get(suffix); }
         if (url == null) return false;
+        if (!suffix.isEmpty() && "GET".equals(method) && range == null) {
+            byte[] cached;
+            synchronized (cache) { cached = cache.get(suffix); }
+            if (cached != null) {
+                MediaHttp.reply(out, "200 OK", "Content-Type: application/octet-stream" +
+                        "\r\nContent-Length: " + cached.length + "\r\n");
+                out.write(cached);
+                out.flush();
+                schedulePrefetch(suffix);
+                return true;
+            }
+        }
         HttpURLConnection connection = null;
         boolean sent = false;
         try {
@@ -88,10 +124,22 @@ final class RemoteMedia implements MediaHttp.Media {
                     MediaHttp.headers(out, code == 200 ? "200 OK" : code == 206 ? "206 Partial Content" :
                             "416 Range Not Satisfiable", headers.toString());
                     if (code != 416 && !method.equals("HEAD")) {
+                        ByteArrayOutputStream tee = "GET".equals(method) && range == null && !suffix.isEmpty()
+                                ? new ByteArrayOutputStream(1 << 20) : null;
                         try (InputStream input = connection.getInputStream()) {
                             byte[] buffer = new byte[65536];
                             int count;
-                            while ((count = input.read(buffer)) != -1) out.write(buffer, 0, count);
+                            while ((count = input.read(buffer)) != -1) {
+                                out.write(buffer, 0, count);
+                                if (tee != null) {
+                                    if (tee.size() + count > CACHE_BYTES) tee = null;
+                                    else tee.write(buffer, 0, count);
+                                }
+                            }
+                        }
+                        if (tee != null && tee.size() > 0) {
+                            synchronized (cache) { cache.put(suffix, tee.toByteArray()); }
+                            schedulePrefetch(suffix);
                         }
                     }
                 }
@@ -101,6 +149,58 @@ final class RemoteMedia implements MediaHttp.Media {
         } catch (IOException | IllegalArgumentException e) {
             if (!sent) MediaHttp.reply(out, "502 Bad Gateway", "");
             return true;
+        } finally {
+            if (connection != null) disconnect(connection);
+        }
+    }
+
+    /** Called after a fragment was served: pull the next one or two while the glasses play. */
+    private void schedulePrefetch(String suffix) {
+        if (closed) return;
+        prefetch.execute(() -> {
+            String parent;
+            synchronized (parents) { parent = parents.get(suffix); }
+            if (parent == null) return;
+            List<String> segments;
+            synchronized (order) { segments = order.get(parent); }
+            if (segments == null) return;
+            int index = segments.indexOf(suffix);
+            if (index < 0) return;
+            for (int step = 1; step <= 2 && index + step < segments.size(); step++) {
+                String next = segments.get(index + step);
+                synchronized (cache) {
+                    if (cache.containsKey(next)) continue;
+                }
+                fill(next);
+            }
+        });
+    }
+
+    private void fill(String suffix) {
+        URI url;
+        synchronized (links) { url = links.get(suffix); }
+        if (url == null || closed) return;
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection)url.toURL().openConnection();
+            requests.add(connection);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(10000);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (connection.getResponseCode() != 200) return;
+            int length = connection.getContentLength();
+            if (length > CACHE_BYTES) return;
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream(Math.max(length, 1 << 16));
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (body.size() + count > CACHE_BYTES) return;
+                    body.write(buffer, 0, count);
+                }
+                if (body.size() > 0) synchronized (cache) { cache.put(suffix, body.toByteArray()); }
+            }
+        } catch (IOException | IllegalArgumentException ignored) {
         } finally {
             if (connection != null) disconnect(connection);
         }
@@ -120,11 +220,17 @@ final class RemoteMedia implements MediaHttp.Media {
             body.write(buffer, 0, count);
         }
         StringBuilder rewritten = new StringBuilder();
+        List<String> segments = new ArrayList<>();
         boolean nextPlaylist = false;
         for (String line : new String(body.toByteArray(), StandardCharsets.UTF_8).split("\\r?\\n")) {
             String text = line.trim();
             if (!text.isEmpty() && !text.startsWith("#")) {
-                rewritten.append(local(path, resolve(url, text), nextPlaylist ? ".m3u8" : ".ts"));
+                String address = local(path, resolve(url, text), nextPlaylist ? ".m3u8" : ".ts");
+                rewritten.append(address);
+                if (!nextPlaylist) {
+                    segments.add(address);
+                    synchronized (parents) { parents.put(address, path); }
+                }
                 nextPlaylist = false;
             } else {
                 Matcher matcher = URI_ATTRIBUTE.matcher(line);
@@ -140,6 +246,7 @@ final class RemoteMedia implements MediaHttp.Media {
             }
             rewritten.append('\n');
         }
+        if (!segments.isEmpty()) synchronized (order) { order.put(path, segments); }
         return rewritten.toString().getBytes(StandardCharsets.UTF_8);
     }
 
@@ -170,6 +277,7 @@ final class RemoteMedia implements MediaHttp.Media {
 
     @Override public void close() {
         closed = true;
+        prefetch.shutdownNow();
         for (HttpURLConnection request : requests) disconnect(request);
     }
 }
