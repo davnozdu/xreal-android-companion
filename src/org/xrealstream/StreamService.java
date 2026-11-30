@@ -63,7 +63,9 @@ public final class StreamService extends Service {
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
     // A released audio player has to load from scratch on resume (5+ s for YouTube through
     // the relay), so keep it prepared through ordinary pauses.
-    private static final long RELEASE_PAUSED_AUDIO_MS = 10 * 60_000;
+    private static final long RELEASE_PAUSED_AUDIO_MS = 20 * 60_000;
+    /** Paused: poll the glasses often at first (a temple resume is caught quickly), then rarely */
+    private static final long PAUSED_FAST_POLL_MS = 2 * 60_000;
     private static final long AUDIO_HOLD_MS = 4000;
     /** Longest a resume or a resync waits for the audio before the video goes on anyway */
     private static final long RESYNC_HOLD_MS = 6000;
@@ -295,6 +297,12 @@ public final class StreamService extends Service {
     }
 
     private boolean resumingFromHold;
+
+    /** 250 ms for the first 2 min of a pause, then 1 s, and 3 s once the audio is released */
+    private static long pausedPollMs(long pausedSince) {
+        long paused = pausedSince == 0 ? 0 : SystemClock.elapsedRealtime() - pausedSince;
+        return paused < PAUSED_FAST_POLL_MS ? 250 : paused < RELEASE_PAUSED_AUDIO_MS ? 1000 : 3000;
+    }
 
     private void resumeNow() {
         resumingFromHold = true;
@@ -800,7 +808,7 @@ public final class StreamService extends Service {
                 while (!stop) {
                     String queued = commands.poll(SystemClock.elapsedRealtime() < phasePollUntil ? 30 :
                             retryCommand != null || fastPolls > 0 ? 100 :
-                            phase == CONNECTING ? 180 : phase == PAUSED ? 250 : (audioFlags & 1) != 0 ? 320 : 550,
+                            phase == CONNECTING ? 180 : phase == PAUSED ? pausedPollMs(pausedSince) : (audioFlags & 1) != 0 ? 320 : 550,
                             java.util.concurrent.TimeUnit.MILLISECONDS);
                     if (stop) break;
                     if (queued == null) queued = retryCommand;
