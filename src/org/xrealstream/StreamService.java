@@ -61,7 +61,9 @@ public final class StreamService extends Service {
     static final String CONTROL = "org.xrealstream.CONTROL";
     static final String PREFS = "controls", PHONE_BUTTONS_SEEK = "phone_buttons_seek";
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
-    private static final long RELEASE_PAUSED_AUDIO_MS = 30_000;
+    // A released audio player has to load from scratch on resume (5+ s for YouTube through
+    // the relay), so keep it prepared through ordinary pauses.
+    private static final long RELEASE_PAUSED_AUDIO_MS = 10 * 60_000;
     private static final long AUDIO_HOLD_MS = 4000;
     /** Longest a resume or a resync waits for the audio before the video goes on anyway */
     private static final long RESYNC_HOLD_MS = 6000;
@@ -402,6 +404,12 @@ public final class StreamService extends Service {
             return;
         }
         boolean pendingResume = now < session.phaseRequestUntil && session.requestedPhase == PLAYING;
+        // Resumed on the glasses' temple (not by us) while the audio is not ready at the paused
+        // position: pause the video again at once and start both when the audio is aligned,
+        // instead of letting the video run until the drift is large.
+        PhoneAudio before = phoneAudio;
+        boolean resumedUnaligned = old != null && old.phase == PAUSED && state.phase == PLAYING
+                && !pendingResume && !session.holdForAudio && (before == null || !before.isAlignedReady());
         if (state.phase == PAUSED && !pendingResume) {
             if (session.audioPausedAt == 0) session.audioPausedAt = now;
             if (!session.holdForAudio && now - session.audioPausedAt >= RELEASE_PAUSED_AUDIO_MS) {
@@ -437,10 +445,10 @@ public final class StreamService extends Service {
         boolean pendingSeek = now < session.seekRequestUntil;
         // A resume is started on the phone when it is sent, not when the glasses confirm it.
         boolean shouldPlay = (state.phase == PLAYING || pendingResume) && !pendingPause && !pendingSeek;
-        phoneAudio.play(shouldPlay);
-        if (!pendingPause && !pendingSeek && !(pendingResume && state.phase == PAUSED)
+        phoneAudio.play(shouldPlay && !resumedUnaligned);
+        if (resumedUnaligned || (!pendingPause && !pendingSeek && !(pendingResume && state.phase == PAUSED)
                 && phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED)
-                && !session.holdForAudio) {
+                && !session.holdForAudio)) {
             // Far out of sync while playing: pause the glasses, align the audio, start both.
             Log.i("XrealStream", "resync: pausing the video until the audio is aligned");
             session.holdOwn = true;
