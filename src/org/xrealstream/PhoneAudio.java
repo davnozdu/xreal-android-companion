@@ -16,6 +16,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
@@ -42,6 +43,7 @@ final class PhoneAudio implements Player.Listener {
     private final java.util.function.BiConsumer<PhoneAudio, PlaybackException> onError;
     private boolean trackReady, playing, closed;
     private long lastSeekAt, resumedAt;
+    private float speed = 1f;
 
     private static final String TAG = "XSPA";
 
@@ -97,16 +99,38 @@ final class PhoneAudio implements Player.Listener {
     }
 
     void sync(long position, long now, boolean seekable, boolean paused) {
-        // Preserve prepared audio through small timestamp differences when pausing or resuming.
-        long tolerance = paused ? 250 : 600;
+        // position is the video position on the glasses as of this status (the launcher
+        // extrapolates it to the reply time). A seek while paused is silent, so match
+        // closely then; while playing, large offsets seek and small ones are pulled in
+        // by playing the audio a few percent faster or slower, without a gap.
+        boolean ready = trackReady && player.getPlaybackState() == Player.STATE_READY;
+        if (paused || !ready || now - resumedAt < 900) setSpeed(1f);
+        if (!ready || (!paused && now - resumedAt < 900)) return;
+        long drift = player.getCurrentPosition() - position;
+        long tolerance = paused ? 60 : 600;
         long seekInterval = paused ? 650 : 2000;
-        if (trackReady && player.getPlaybackState() == Player.STATE_READY &&
-                (paused || now - resumedAt >= 900) && seekable && player.isCurrentMediaItemSeekable() &&
-                Math.abs(player.getCurrentPosition() - position) > tolerance && now - lastSeekAt > seekInterval) {
+        if (seekable && player.isCurrentMediaItemSeekable() &&
+                Math.abs(drift) > tolerance && now - lastSeekAt > seekInterval) {
             Log.i(TAG, "seek " + player.getCurrentPosition() + " -> " + position);
             player.seekTo(position);
             lastSeekAt = now;
+            setSpeed(1f);
+            return;
         }
+        if (paused || now - lastSeekAt < 900) return;
+        long magnitude = Math.abs(drift);
+        if (magnitude <= 15) setSpeed(1f);
+        else if (magnitude > 40 || speed != 1f) {
+            // Audio behind the video (drift < 0) plays faster; 8% for large offsets.
+            float step = magnitude > 250 ? 0.08f : 0.04f;
+            setSpeed(drift < 0 ? 1f + step : 1f - step);
+        }
+    }
+
+    private void setSpeed(float value) {
+        if (speed == value) return;
+        speed = value;
+        player.setPlaybackParameters(new PlaybackParameters(value));
     }
 
     void setGain(int level) {

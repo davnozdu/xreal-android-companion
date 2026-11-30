@@ -737,7 +737,7 @@ public final class StreamService extends Service {
                 while (!stop) {
                     String queued = commands.poll(SystemClock.elapsedRealtime() < phasePollUntil ? 30 :
                             retryCommand != null || fastPolls > 0 ? 100 :
-                            phase == CONNECTING ? 180 : phase == PAUSED ? 750 : (audioFlags & 1) != 0 ? 320 : 550,
+                            phase == CONNECTING ? 180 : phase == PAUSED ? 250 : (audioFlags & 1) != 0 ? 320 : 550,
                             java.util.concurrent.TimeUnit.MILLISECONDS);
                     if (stop) break;
                     if (queued == null) queued = retryCommand;
