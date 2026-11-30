@@ -63,18 +63,23 @@ public final class PlayerActivity extends Activity {
             mime = saved.getString("mime");
             session = saved.getString("session");
             external = saved.getBoolean("external");
-        } else openIntent(getIntent());
+        } else {
+            // Reopened from Recents (after an update or when Android dropped the process):
+            // Android hands back the original VIEW intent. Show it, but start from Stop.
+            boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+            openIntent(getIntent(), !fromHistory);
+        }
         render();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        openIntent(intent);
+        openIntent(intent, true);
         render();
     }
 
-    private void openIntent(Intent intent) {
+    private void openIntent(Intent intent, boolean autoplay) {
         Uri media = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             media = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -100,7 +105,7 @@ public final class PlayerActivity extends Activity {
             String supplied = intent.getStringExtra("title");
             if (supplied != null && !supplied.trim().isEmpty()) title = supplied;
             Object offset = intent.getExtras() == null ? null : intent.getExtras().get("position");
-            play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
+            if (autoplay) play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
         } else if (StreamService.current != null && StreamService.current.phase < StreamService.ENDED) {
             session = StreamService.current.id;
             title = StreamService.current.title;
