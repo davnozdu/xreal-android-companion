@@ -76,7 +76,7 @@ final class RemoteInput {
             String line;
             while (!closed && (line = lines.readLine()) != null) {
                 if (!line.startsWith("E ")) {
-                    Log.i(TAG, line);
+                    AppMirror.log("remote: " + line);
                     continue;
                 }
                 String[] f = line.split(" ");
@@ -84,7 +84,7 @@ final class RemoteInput {
                 event(f[1], Integer.parseInt(f[2]), Integer.parseInt(f[3]), Integer.parseInt(f[4]));
             }
         } catch (IOException | NumberFormatException e) {
-            if (!closed) Log.w(TAG, "remote input stopped: " + e);
+            if (!closed) AppMirror.log("remote input stopped: " + e);
         }
     }
 

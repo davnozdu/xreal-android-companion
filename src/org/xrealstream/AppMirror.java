@@ -44,6 +44,21 @@ final class AppMirror implements MediaHttp.Media {
     static final String FPS = "app_fps", BITRATE = "app_bitrate_mbps", DPI = "app_dpi", RECENT = "app_recent";
     static final int[] FPS_CHOICES = {24, 30, 60}, BITRATE_CHOICES = {4, 6, 8, 12}, DPI_CHOICES = {160, 200, 240, 280, 320};
 
+    private static java.io.File logFile;
+
+    /** This phone filters app logcat; keep our own short log: run-as org.xrealstream cat files/app-mirror.log */
+    static synchronized void log(String line) {
+        Log.i(TAG, line);
+        if (logFile == null) return;
+        try {
+            if (logFile.length() > 512 * 1024) logFile.delete();
+            try (java.io.FileWriter out = new java.io.FileWriter(logFile, true)) {
+                out.write(new java.text.SimpleDateFormat("HH:mm:ss.SSS ", Locale.ROOT).format(new java.util.Date())
+                        + line + "\n");
+            }
+        } catch (IOException ignored) {}
+    }
+
     static int setting(Context context, String key) {
         int fallback = FPS.equals(key) ? 30 : BITRATE.equals(key) ? 8 : 240;
         return context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).getInt(key, fallback);
@@ -86,6 +101,8 @@ final class AppMirror implements MediaHttp.Media {
     AppMirror(Context context, String packageName) throws IOException, InterruptedException {
         this.packageName = packageName;
         this.context = context.getApplicationContext();
+        logFile = new java.io.File(context.getFilesDir(), "app-mirror.log");
+        log("start " + packageName);
         scid = String.format(Locale.ROOT, "%08x", new SecureRandom().nextInt() & 0x7fffffff);
         try {
             start(context);
@@ -115,7 +132,7 @@ final class AppMirror implements MediaHttp.Media {
 
         listener = new LocalServerSocket("scrcpy_" + scid);
         String command = "CLASSPATH=" + DEVICE_JAR + " app_process / com.genymobile.scrcpy.Server "
-                + SERVER_VERSION + " scid=" + scid + " log_level=info tunnel_forward=false"
+                + SERVER_VERSION + " scid=" + scid + " log_level=debug tunnel_forward=false"
                 + " audio=false control=true cleanup=true raw_stream=true video_codec=h264"
                 + " video_bit_rate=" + setting(context, BITRATE) * 1000000
                 + " max_fps=" + setting(context, FPS)
@@ -130,7 +147,7 @@ final class AppMirror implements MediaHttp.Media {
             if (video != null) break;
             server.destroy();
             if (closed) throw new InterruptedException();
-            Log.w(TAG, "scrcpy-server did not connect as " + launch[1]);
+            log("scrcpy-server did not connect as " + launch[1]);
         }
         if (video == null) throw new IOException("Нет root-доступа для трансляции приложения");
         control = accept(4000);
@@ -154,7 +171,7 @@ final class AppMirror implements MediaHttp.Media {
                 remote = new RemoteInput(context, this::injectKey);
                 remote.start();
             } catch (IOException e) {
-                Log.w(TAG, "remote input unavailable: " + e);
+                log("remote input unavailable: " + e);
             }
         }
     }
@@ -191,7 +208,7 @@ final class AppMirror implements MediaHttp.Media {
                 BufferedReader lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
                 String line;
                 while ((line = lines.readLine()) != null) {
-                    Log.i(TAG, label + ": " + line);
+                    log(label + ": " + line);
                     Matcher matcher = DISPLAY.matcher(line);
                     if (matcher.find()) displayId = Integer.parseInt(matcher.group(1));
                 }
@@ -313,7 +330,8 @@ final class AppMirror implements MediaHttp.Media {
             // AirMouse on the glasses: tap/X/Y, scroll/X/Y/D, back (X, Y in 0..10000)
             boolean done = false;
             try { done = inject(suffix.substring(7).split("/")); }
-            catch (NumberFormatException | IOException e) { Log.w(TAG, "input " + suffix + ": " + e); }
+            catch (NumberFormatException | IOException e) { log("input " + suffix + ": " + e); }
+            log("input " + suffix.substring(7) + (done ? " sent" : " NOT sent"));
             MediaHttp.reply(out, done ? "204 No Content" : "400 Bad Request", "");
             return true;
         }
