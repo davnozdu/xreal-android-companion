@@ -42,6 +42,8 @@ final class PhoneAudio implements Player.Listener {
     private final TracksListener tracksListener;
     private final java.util.function.BiConsumer<PhoneAudio, PlaybackException> onError;
     private boolean trackReady, playing, closed;
+    /** Prepared at the requested position with the track chosen: starting now is immediate */
+    private volatile boolean readyToStart;
     private long lastSeekAt, resumedAt;
     private float speed = 1f;
 
@@ -167,6 +169,19 @@ final class PhoneAudio implements Player.Listener {
         onTracksChanged(player.getCurrentTracks());
     }
 
+    @Override public void onPlaybackStateChanged(int state) {
+        updateReady();
+    }
+
+    private void updateReady() {
+        readyToStart = !closed && trackReady && player.getPlaybackState() == Player.STATE_READY;
+    }
+
+    /** Any thread: the worker waits for this before letting the glasses start the video. */
+    boolean isReadyToStart() {
+        return readyToStart;
+    }
+
     @Override public void onTracksChanged(Tracks tracks) {
         if (tracks.isEmpty()) return;
         List<StreamService.AudioTrack> available = new ArrayList<>();
@@ -194,6 +209,7 @@ final class PhoneAudio implements Player.Listener {
                     .build());
         }
         trackReady = !hasAudio || target != null;
+        updateReady();
         int selected = target == null || target.isTrackSelected(targetIndex) ? targetOrdinal : -1;
         if (selected >= 0 && lastReportedTrack != selected) {
             Log.i(TAG, "Audio tracks available=" + available.size() + ", selected=" + selected);

@@ -62,6 +62,7 @@ public final class StreamService extends Service {
     static final String PREFS = "controls", PHONE_BUTTONS_SEEK = "phone_buttons_seek";
     private static final long PHASE_REQUEST_TIMEOUT_MS = 2200;
     private static final long RELEASE_PAUSED_AUDIO_MS = 30_000;
+    private static final long AUDIO_HOLD_MS = 4000;
     private static final long AUDIO_RETRY_WINDOW_MS = 30_000;
     private static final long RESUME_RECOVERY_WINDOW_MS = 15_000;
     private static final String REOPEN_AFTER_PAUSE = "REOPEN_AFTER_PAUSE";
@@ -175,7 +176,7 @@ public final class StreamService extends Service {
     private PowerManager.WakeLock playbackWakeLock;
     private MediaSession mediaSession;
     private VolumeProvider remoteVolume;
-    private PhoneAudio phoneAudio;
+    private volatile PhoneAudio phoneAudio;
 
     static int audioMode(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE).getInt(AUDIO_MODE, 1);
@@ -256,7 +257,7 @@ public final class StreamService extends Service {
         if ("PAUSE".equals(command) || "RESUME".equals(command)) {
             active.requestedPhase = "PAUSE".equals(command) ? PAUSED : PLAYING;
             active.phaseRequestUntil = SystemClock.elapsedRealtime() + PHASE_REQUEST_TIMEOUT_MS;
-            if (phoneAudio != null && active.requestedPhase == PAUSED) phoneAudio.play(false);
+            if (phoneAudio != null) phoneAudio.play(active.requestedPhase == PLAYING);
         } else if ("STOP".equals(command)) {
             closePhoneAudio();
         } else if (command.startsWith("VOLUME ")) {
@@ -410,9 +411,11 @@ public final class StreamService extends Service {
         if (old != null && Math.abs(state.position - old.position) > 1200) session.seekRequestUntil = 0;
         if (Math.abs(state.position - session.requestedPosition) < 350) session.seekRequestUntil = 0;
         boolean pendingSeek = now < session.seekRequestUntil;
-        boolean shouldPlay = state.phase == PLAYING && !pendingPause && !pendingSeek;
+        // A resume is started on the phone when it is sent, not when the glasses confirm it.
+        boolean shouldPlay = (state.phase == PLAYING || pendingResume) && !pendingPause && !pendingSeek;
         phoneAudio.play(shouldPlay);
-        if (!pendingPause && !pendingSeek) phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
+        if (!pendingPause && !pendingSeek && !(pendingResume && state.phase == PAUSED))
+            phoneAudio.sync(state.position, now, state.seekable, state.phase == PAUSED);
     }
 
     private void recoverPhoneAudio(Session session, PhoneAudio source, PlaybackException error) {
@@ -503,6 +506,7 @@ public final class StreamService extends Service {
         final String id, title, mime;
         String wireId;
         final Uri uri;
+        final Uri audioUri;
         final List<Uri> playlist;
         final int episode;
         final long startMs;
@@ -513,6 +517,9 @@ public final class StreamService extends Service {
         volatile MediaItem phoneMedia;
         final LinkedBlockingQueue<String> commands = new LinkedBlockingQueue<>(16);
         volatile boolean cancelled, stop;
+        /** Started paused; resume once the phone's audio is ready (or after AUDIO_HOLD_MS) */
+        volatile boolean holdForAudio;
+        long holdUntil;
         volatile Thread thread;
         volatile DatagramSocket discovery;
         volatile Socket control;
@@ -543,6 +550,10 @@ public final class StreamService extends Service {
             title = intent.getStringExtra("title");
             mime = intent.getStringExtra("mime");
             uri = intent.getData();
+            // Separate sound for a video-only source (YouTube adaptive streams): the glasses
+            // get the video, the phone plays this.
+            android.os.Parcelable audio = intent.getParcelableExtra("audio");
+            audioUri = audio instanceof Uri ? (Uri)audio : null;
             android.os.Parcelable[] supplied = intent.getParcelableArrayExtra(VIDEO_LIST);
             List<Uri> sources = new ArrayList<>();
             if (supplied != null) {
@@ -566,6 +577,7 @@ public final class StreamService extends Service {
             uri = playlist.get(episode);
             title = AndroidMedia.displayName(StreamService.this, uri);
             mime = previous.mime;
+            audioUri = null;
             startMs = 0;
         }
 
@@ -685,7 +697,8 @@ public final class StreamService extends Service {
                  MediaHttp http = new MediaHttp(media, wireId)) {
                 if (stop) return null;
                 MediaItem item = VideoFormat.item(uri, mime);
-                phoneMedia = conversion != null ? item : item.buildUpon().setUri(http.localUrl()).build();
+                phoneMedia = audioUri != null ? MediaItem.fromUri(audioUri)
+                        : conversion != null ? item : item.buildUpon().setUri(http.localUrl()).build();
                 update(this, state(CONNECTING, "Ожидаю очки по USB"));
                 failure = "Очки не найдены. Проверьте USB-кабель";
                 try {
@@ -700,7 +713,12 @@ public final class StreamService extends Service {
                 failure = "Очки не запустили плеер";
                 long timeout = SystemClock.elapsedRealtime() + 8000;
                 String reply;
-                String start = " " + (restartPosition >= 0 ? restartPosition : startMs);
+                // Start paused: the glasses show the first frame and wait until the phone's
+                // audio is prepared at the same position, then both start together. Starting
+                // the video at once left the audio ~0.5-1 s behind and the sync then seeked it
+                // twice (two audible hiccups at every start).
+                String start = " " + (restartPosition >= 0 ? restartPosition : startMs) + " 0 1";
+                holdForAudio = true;
                 do {
                     try {
                         reply = transact("START", start);
@@ -787,7 +805,26 @@ public final class StreamService extends Service {
                         if (phase == expectedPhase) phasePollUntil = 0;
                         if (firstFrame && (phase == PLAYING || phase == PAUSED) && width > 0 && height > 0) {
                             firstFrame = false;
+                            holdUntil = SystemClock.elapsedRealtime() + AUDIO_HOLD_MS;
                             Log.i("XrealStream", "First frame: " + width + "x" + height);
+                        }
+                        if (holdForAudio && !firstFrame && phase == PAUSED) {
+                            PhoneAudio audio = phoneAudio;
+                            boolean userPaused = SystemClock.elapsedRealtime() < phaseRequestUntil
+                                    && requestedPhase == PAUSED;
+                            if (userPaused) {
+                                holdForAudio = false;
+                            } else if ((audio != null && audio.isReadyToStart())
+                                    || SystemClock.elapsedRealtime() >= holdUntil) {
+                                holdForAudio = false;
+                                Log.i("XrealStream", "audio " + (audio != null && audio.isReadyToStart()
+                                        ? "ready" : "not ready in time") + ": starting the video");
+                                main.post(() -> {
+                                    if (active == this) controlPlayback("RESUME");
+                                });
+                            }
+                        } else if (phase == PLAYING) {
+                            holdForAudio = false;
                         }
                         if (media instanceof ScaledMedia) ((ScaledMedia) media).setPaused(phase == PAUSED);
                         if (phase >= ENDED) {
