@@ -72,14 +72,15 @@ final class RemoteMedia implements MediaHttp.Media {
         URI url;
         synchronized (links) { url = suffix.isEmpty() ? origin : links.get(suffix); }
         if (url == null) return false;
-        if (!suffix.isEmpty() && "GET".equals(method) && range == null) {
-            byte[] cached;
-            synchronized (cache) { cached = cache.get(suffix); }
-            if (cached != null) {
-                MediaHttp.reply(out, "200 OK", "Content-Type: application/octet-stream" +
-                        "\r\nContent-Length: " + cached.length + "\r\n");
-                out.write(cached);
-                out.flush();
+        if (!suffix.isEmpty() && "GET".equals(method) && fragment(url)) {
+            // The glasses read fragments with Range requests; serve every slice from one
+            // in-memory copy so a fragment is fetched from the CDN exactly once.
+            byte[] body;
+            synchronized (cache) { body = cache.get(suffix); }
+            if (body == null) body = download(url);
+            if (body != null) {
+                synchronized (cache) { cache.put(suffix, body); }
+                serve(body, range, out);
                 schedulePrefetch(suffix);
                 return true;
             }
@@ -158,6 +159,80 @@ final class RemoteMedia implements MediaHttp.Media {
         } finally {
             if (connection != null) disconnect(connection);
         }
+    }
+
+    /** Only segmented media is worth caching whole; a 4 GB mkv must stream through. */
+    private static boolean fragment(URI url) {
+        String path = url.getPath().toLowerCase(Locale.ROOT);
+        for (String extension : new String[]{".ts", ".m4s", ".aac", ".ac3", ".mp3", ".key", ".mp4"})
+            if (path.endsWith(extension)) return true;
+        return false;
+    }
+
+    private byte[] download(URI url) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection)url.toURL().openConnection();
+            requests.add(connection);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(10000);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (connection.getResponseCode() != 200) return null;
+            int length = connection.getContentLength();
+            if (length > CACHE_BYTES) return null;
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream(Math.max(length, 1 << 16));
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (body.size() + count > CACHE_BYTES) return null;
+                    body.write(buffer, 0, count);
+                }
+                return body.size() > 0 ? body.toByteArray() : null;
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        } finally {
+            if (connection != null) disconnect(connection);
+        }
+    }
+
+    private static void serve(byte[] body, String range, OutputStream out) throws IOException {
+        int start = 0, end = body.length - 1;
+        boolean partial = false;
+        if (range != null && range.startsWith("bytes=")) {
+            String spec = range.substring(6).split(",")[0].trim();
+            int dash = spec.indexOf('-');
+            try {
+                if (dash > 0) {
+                    start = Integer.parseInt(spec.substring(0, dash));
+                    if (dash + 1 < spec.length()) end = Integer.parseInt(spec.substring(dash + 1));
+                } else if (dash == 0 && spec.length() > 1) {
+                    start = Math.max(0, body.length - Integer.parseInt(spec.substring(1)));
+                }
+                partial = true;
+            } catch (NumberFormatException ignored) {
+                start = 0;
+                end = body.length - 1;
+                partial = false;
+            }
+            if (start > end || start >= body.length) {
+                MediaHttp.reply(out, "416 Range Not Satisfiable", "Content-Range: bytes */" + body.length + "\r\n");
+                return;
+            }
+            end = Math.min(end, body.length - 1);
+        }
+        int length = end - start + 1;
+        if (partial) {
+            MediaHttp.reply(out, "206 Partial Content", "Content-Type: application/octet-stream" +
+                    "\r\nContent-Length: " + length +
+                    "\r\nContent-Range: bytes " + start + "-" + end + "/" + body.length + "\r\n");
+        } else {
+            MediaHttp.reply(out, "200 OK", "Content-Type: application/octet-stream" +
+                    "\r\nContent-Length: " + length + "\r\n");
+        }
+        out.write(body, start, length);
+        out.flush();
     }
 
     /** Called after a fragment was served: pull the next one or two while the glasses play. */
