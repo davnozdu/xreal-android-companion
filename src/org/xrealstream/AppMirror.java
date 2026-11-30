@@ -37,6 +37,30 @@ final class AppMirror implements MediaHttp.Media {
     private static final String DEVICE_JAR = "/data/local/tmp/xreal-scrcpy.jar";
     private static final int TYPE_START_APP = 16;
     private static final Pattern DISPLAY = Pattern.compile("New display: .*\\(id=(\\d+)\\)");
+    static final String FPS = "app_fps", BITRATE = "app_bitrate_mbps", DPI = "app_dpi", RECENT = "app_recent";
+    static final int[] FPS_CHOICES = {24, 30, 60}, BITRATE_CHOICES = {4, 6, 8, 12}, DPI_CHOICES = {160, 200, 240, 280, 320};
+
+    static int setting(Context context, String key) {
+        int fallback = FPS.equals(key) ? 30 : BITRATE.equals(key) ? 8 : 240;
+        return context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).getInt(key, fallback);
+    }
+
+    /** Most recent first, at most 5. */
+    static java.util.List<String> recent(Context context) {
+        String value = context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).getString(RECENT, "");
+        java.util.List<String> list = new java.util.ArrayList<>();
+        for (String pkg : value.split(",")) if (!pkg.isEmpty()) list.add(pkg);
+        return list;
+    }
+
+    static void remember(Context context, String pkg) {
+        java.util.List<String> list = recent(context);
+        list.remove(pkg);
+        list.add(0, pkg);
+        while (list.size() > 5) list.remove(list.size() - 1);
+        context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).edit()
+                .putString(RECENT, android.text.TextUtils.join(",", list)).apply();
+    }
 
     private final String packageName;
     private final String scid;
@@ -83,7 +107,9 @@ final class AppMirror implements MediaHttp.Media {
         String command = "CLASSPATH=" + DEVICE_JAR + " app_process / com.genymobile.scrcpy.Server "
                 + SERVER_VERSION + " scid=" + scid + " log_level=info tunnel_forward=false"
                 + " audio=false control=true cleanup=true raw_stream=true video_codec=h264"
-                + " video_bit_rate=8000000 max_fps=30 new_display=1920x1080/240"
+                + " video_bit_rate=" + setting(context, BITRATE) * 1000000
+                + " max_fps=" + setting(context, FPS)
+                + " new_display=1920x1080/" + setting(context, DPI)
                 + " video_codec_options=i-frame-interval:int=2,prepend-sps-pps-to-idr-frames:int=1";
         // scrcpy expects the shell user (its fake context is com.android.shell); fall back to
         // plain root if this su cannot switch users.

@@ -36,6 +36,7 @@ public final class PlayerActivity extends Activity {
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
+    private Button appSettings;
     private Button primary, stop, audioTracks, phoneButtons, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
@@ -201,6 +202,10 @@ public final class PlayerActivity extends Activity {
         Button app = button("Приложение в очки (root)", 0xff313a56, TEXT);
         app.setOnClickListener(v -> chooseApp());
         add(media, app, 10);
+        appSettings = button("", 0xff313a56, TEXT);
+        appSettings.setOnClickListener(v -> chooseAppSettings());
+        add(media, appSettings, 10);
+        updateAppSettingsLabel();
 
         LinearLayout controls = card();
         add(column, controls, 13);
@@ -437,29 +442,99 @@ public final class PlayerActivity extends Activity {
     private void chooseApp() {
         android.content.pm.PackageManager pm = getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(launcher, 0);
-        java.util.TreeMap<String, String> apps = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (android.content.pm.ResolveInfo info : found) {
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        for (android.content.pm.ResolveInfo info : pm.queryIntentActivities(launcher, 0)) {
             String pkg = info.activityInfo.packageName;
-            if (pkg.equals(getPackageName())) continue;
-            apps.put(String.valueOf(info.loadLabel(pm)) + "\u0000" + pkg, pkg);
+            if (!pkg.equals(getPackageName())) names.put(pkg, String.valueOf(info.loadLabel(pm)));
         }
-        String[] keys = apps.keySet().toArray(new String[0]);
-        String[] labels = new String[keys.length];
-        for (int i = 0; i < keys.length; i++) labels[i] = keys[i].substring(0, keys[i].indexOf('\u0000'));
-        new android.app.AlertDialog.Builder(this).setTitle("Какое приложение показать в очках")
-                .setItems(labels, (dialog, which) -> {
-                    if (state != null && state.phase < StreamService.ENDED) command("STOP");
-                    session = null;
-                    external = false;
-                    Uri uri = new Uri.Builder().scheme(AppMirror.SCHEME).opaquePart(apps.get(keys[which])).build();
-                    playlist = new ArrayList<>(java.util.Collections.singletonList(uri));
-                    episode = 0;
-                    choose(uri, "video/h264");
-                    title = labels[which];
-                    play(0);
-                    render();
-                }).setNegativeButton("Отмена", null).show();
+        List<String> all = new ArrayList<>(names.keySet());
+        all.sort((a, b) -> names.get(a).compareToIgnoreCase(names.get(b)));
+        List<String> recent = AppMirror.recent(this);
+        recent.retainAll(names.keySet());
+        all.removeAll(recent);
+        all.addAll(0, recent);   // last used first
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), 0);
+        android.widget.EditText search = new android.widget.EditText(this);
+        search.setHint("Поиск");
+        search.setSingleLine(true);
+        box.addView(search);
+        android.widget.ListView list = new android.widget.ListView(this);
+        box.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)));
+        List<String> shown = new ArrayList<>();
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, new ArrayList<>());
+        list.setAdapter(adapter);
+        Runnable filter = () -> {
+            String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            shown.clear();
+            adapter.clear();
+            for (String pkg : all) {
+                String label = names.get(pkg);
+                if (!query.isEmpty() && !label.toLowerCase(Locale.ROOT).contains(query)
+                        && !pkg.toLowerCase(Locale.ROOT).contains(query)) continue;
+                shown.add(pkg);
+                adapter.add((recent.contains(pkg) && query.isEmpty() ? "★ " : "") + label);
+            }
+        };
+        filter.run();
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
+            public void onTextChanged(CharSequence t, int a, int b, int c) { filter.run(); }
+            public void afterTextChanged(android.text.Editable e) {}
+        });
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Какое приложение показать в очках").setView(box)
+                .setNegativeButton("Отмена", null).create();
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            dialog.dismiss();
+            String pkg = shown.get(position);
+            AppMirror.remember(this, pkg);
+            if (state != null && state.phase < StreamService.ENDED) command("STOP");
+            session = null;
+            external = false;
+            Uri uri = new Uri.Builder().scheme(AppMirror.SCHEME).opaquePart(pkg).build();
+            playlist = new ArrayList<>(java.util.Collections.singletonList(uri));
+            episode = 0;
+            choose(uri, "video/h264");
+            title = names.get(pkg);
+            play(0);
+            render();
+        });
+        dialog.show();
+    }
+
+    private void updateAppSettingsLabel() {
+        appSettings.setText("Трансляция приложения · " + AppMirror.setting(this, AppMirror.FPS) + " fps · "
+                + AppMirror.setting(this, AppMirror.BITRATE) + " Мбит/с · "
+                + AppMirror.setting(this, AppMirror.DPI) + " dpi");
+    }
+
+    private void chooseAppSettings() {
+        String[] items = {"Частота кадров", "Битрейт", "Масштаб интерфейса (dpi)"};
+        new android.app.AlertDialog.Builder(this).setTitle("Трансляция приложения (со следующего запуска)")
+                .setItems(items, (dialog, which) -> {
+                    String key = which == 0 ? AppMirror.FPS : which == 1 ? AppMirror.BITRATE : AppMirror.DPI;
+                    int[] values = which == 0 ? AppMirror.FPS_CHOICES : which == 1 ? AppMirror.BITRATE_CHOICES
+                            : AppMirror.DPI_CHOICES;
+                    String[] labels = new String[values.length];
+                    int current = AppMirror.setting(this, key), checked = -1;
+                    for (int i = 0; i < values.length; i++) {
+                        labels[i] = which == 0 ? values[i] + " fps" + (values[i] == 60 ? " (очки могут не успевать)" : "")
+                                : which == 1 ? values[i] + " Мбит/с"
+                                : values[i] + " dpi" + (values[i] == 160 ? " — мельче" : values[i] == 320 ? " — крупнее" : "");
+                        if (values[i] == current) checked = i;
+                    }
+                    new android.app.AlertDialog.Builder(this).setTitle(items[which])
+                            .setSingleChoiceItems(labels, checked, (inner, choice) -> {
+                                getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                                        .putInt(key, values[choice]).apply();
+                                updateAppSettingsLabel();
+                                inner.dismiss();
+                            }).setNegativeButton("Отмена", null).show();
+                }).setNegativeButton("Закрыть", null).show();
     }
 
     private void choosePhoneButtons() {
