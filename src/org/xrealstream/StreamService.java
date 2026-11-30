@@ -81,6 +81,14 @@ public final class StreamService extends Service {
     static final String AUDIO_MODE = "audio_mode_native";
 
     static final String PREFER_PHONE_OUTPUT = "prefer_phone_output";
+    /** Paused-poll setting: 0 auto, 1 250 ms, 2 1 s, 3 3 s, 4 10 s, 5 off */
+    static final String PAUSED_POLL = "paused_poll";
+    static final String[] PAUSED_POLL_LABELS = {"Авто", "250 мс", "1 с", "3 с", "10 с", "Выкл."};
+
+    static int pausedPoll(Context context) {
+        int value = context.getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PAUSED_POLL, 0);
+        return value < 0 || value >= PAUSED_POLL_LABELS.length ? 0 : value;
+    }
     // Бит 0 — звук воспроизводит телефон (и отдаёт его в USB-гарнитуру очков),
     // биты 1-2 — усиление.
     static final int AUDIO_MODE_PHONE = 1;
@@ -300,10 +308,23 @@ public final class StreamService extends Service {
 
     private boolean resumingFromHold;
 
-    /** 250 ms for the first 2 min of a pause, then 1 s, and 3 s once the audio is released */
-    private static long pausedPollMs(long pausedSince) {
-        long paused = pausedSince == 0 ? 0 : SystemClock.elapsedRealtime() - pausedSince;
-        return paused < PAUSED_FAST_POLL_MS ? 250 : paused < RELEASE_PAUSED_AUDIO_MS ? 1000 : 3000;
+    /**
+     * How long the worker waits between status requests while paused (the user's setting).
+     * Auto: 250 ms for the first 2 min of a pause, then 1 s, and 3 s once the audio is
+     * released. Off: no requests while paused (the launcher has no timeout for a paused
+     * player); a resume must then come from the phone.
+     */
+    private long pausedPollMs(long pausedSince) {
+        switch (pausedPoll(this)) {
+            case 1: return 250;
+            case 2: return 1000;
+            case 3: return 3000;
+            case 4: return 10_000;
+            case 5: return 24L * 3600_000;
+            default:
+                long paused = pausedSince == 0 ? 0 : SystemClock.elapsedRealtime() - pausedSince;
+                return paused < PAUSED_FAST_POLL_MS ? 250 : paused < RELEASE_PAUSED_AUDIO_MS ? 1000 : 3000;
+        }
     }
 
     private void resumeNow() {

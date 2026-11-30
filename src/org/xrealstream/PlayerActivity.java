@@ -36,7 +36,7 @@ public final class PlayerActivity extends Activity {
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
-    private Button primary, stop, audioTracks, phoneButtons, audioOutput, audioGain, previousEpisode, nextEpisode;
+    private Button primary, stop, audioTracks, phoneButtons, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
     private StreamService.State state;
@@ -247,6 +247,10 @@ public final class PlayerActivity extends Activity {
         phoneButtons.setOnClickListener(v -> choosePhoneButtons());
         add(controls, phoneButtons, 12);
         updatePhoneButtonsLabel();
+        pausedPoll = button("", 0xff313a56, TEXT);
+        pausedPoll.setOnClickListener(v -> choosePausedPoll());
+        add(controls, pausedPoll, 12);
+        updatePausedPollLabel();
         audioOutput = button("", 0xff313a56, TEXT);
         audioOutput.setOnClickListener(v -> chooseAudioMode(true));
         // Кнопка «куда выводить звук» больше не нужна: маршрут выбирает Android
@@ -401,6 +405,29 @@ public final class PlayerActivity extends Activity {
     private void updatePhoneButtonsLabel() {
         phoneButtons.setText("Кнопки телефона · " + (StreamService.phoneButtonsSeek(this)
                 ? "Перемотка ±10 с" : "Громкость"));
+    }
+
+    private void updatePausedPollLabel() {
+        pausedPoll.setText("Опрос очков на паузе · " + StreamService.PAUSED_POLL_LABELS[StreamService.pausedPoll(this)]);
+    }
+
+    private void choosePausedPoll() {
+        // Реже — меньше расход батареи, но снятие паузы кнопкой на дужке заметится позже.
+        String[] labels = {
+                "Авто: 250 мс, через 2 мин — 1 с, через 20 мин — 3 с",
+                "250 мс — дужка сразу",
+                "1 с",
+                "3 с",
+                "10 с — экономнее всего с дужкой",
+                "Выкл. — продолжать только с телефона (с дужки пойдёт без звука и через 12 с остановится)",
+        };
+        new android.app.AlertDialog.Builder(this).setTitle("Опрос очков на паузе")
+                .setSingleChoiceItems(labels, StreamService.pausedPoll(this), (dialog, which) -> {
+                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                            .putInt(StreamService.PAUSED_POLL, which).apply();
+                    updatePausedPollLabel();
+                    dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
     }
 
     private void choosePhoneButtons() {
