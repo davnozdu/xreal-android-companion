@@ -18,7 +18,10 @@
                  android:icon="@drawable/ic_stream"
                  android:theme="@android:style/Theme.Material.NoActionBar"
                  android:usesCleartextTraffic="true">
-        <activity android:name=".PlayerActivity" android:exported="true">
+        <!-- singleTask: a new hand-off from Kodi replaces the running player instead of
+             stacking another PlayerActivity (and another media session) per video. -->
+        <activity android:name=".PlayerActivity" android:exported="true"
+                  android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
