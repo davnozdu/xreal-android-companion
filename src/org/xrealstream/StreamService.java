@@ -643,6 +643,9 @@ public final class StreamService extends Service {
             episode = playlist.indexOf(uri);
             startMs = intent.getLongExtra("position", 0);
             position = startMs;
+            // -1 auto, 0 off, N seconds ahead; sent by the Kodi add-on, stored for later sessions
+            int buffer = intent.getIntExtra("buffer", Integer.MIN_VALUE);
+            if (buffer != Integer.MIN_VALUE) RemoteMedia.setBufferSeconds(buffer);
         }
 
         Session(Session previous, int episode) {

@@ -36,9 +36,11 @@ final class RemoteMedia implements MediaHttp.Media {
     private final Set<HttpURLConnection> requests = ConcurrentHashMap.newKeySet();
     /** Fragments the glasses already played or is about to: the next request hits memory
      *  instead of a fresh CDN round trip, which is what made playback stutter. */
-    private static final int CACHE_ENTRIES = 6;
-    private static final int CACHE_BYTES = 6 * 1024 * 1024;
-    private final Map<String, byte[]> cache = new LinkedHashMap<>(16, 0.75f, true) {
+    private static final int CACHE_ENTRIES = 96;
+    private static final int CACHE_BYTES = 48 * 1024 * 1024;
+    /** Seconds of video to hold downloaded ahead of the glasses: -1 auto, 0 off, N fixed. */
+    private static volatile int sBufferSeconds = -1;
+    private final Map<String, byte[]> cache = new LinkedHashMap<String, byte[]>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
             int total = 0;
             for (byte[] body : values()) total += body.length;
@@ -47,6 +49,8 @@ final class RemoteMedia implements MediaHttp.Media {
     };
     /** Segment order of the last media playlist seen, so the prefetcher knows "next". */
     private final Map<String, List<String>> order = new HashMap<>();
+    private final Map<String, List<Double>> timing = new HashMap<>();
+    private final Map<String, Boolean> open_ended = new HashMap<>();
     private final Map<String, String> parents = new HashMap<>();
     private final ExecutorService prefetch = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "xreal-prefetch");
@@ -56,6 +60,8 @@ final class RemoteMedia implements MediaHttp.Media {
     private volatile boolean closed;
 
     RemoteMedia(URI origin) { this.origin = origin; }
+
+    static void setBufferSeconds(int seconds) { sBufferSeconds = seconds; }
 
     public long length() { return 0; }
     public String type() { return "application/octet-stream"; }
@@ -162,16 +168,30 @@ final class RemoteMedia implements MediaHttp.Media {
             synchronized (parents) { parent = parents.get(suffix); }
             if (parent == null) return;
             List<String> segments;
-            synchronized (order) { segments = order.get(parent); }
+            List<Double> lengths;
+            boolean live;
+            synchronized (order) {
+                segments = order.get(parent);
+                lengths = timing.get(parent);
+                live = !Boolean.TRUE.equals(open_ended.get(parent));
+            }
             if (segments == null) return;
             int index = segments.indexOf(suffix);
             if (index < 0) return;
-            for (int step = 1; step <= 2 && index + step < segments.size(); step++) {
+            // auto: a live window runs close to the edge, a file can sit further ahead
+            double target = sBufferSeconds > 0 ? sBufferSeconds : (live ? 12 : 20);
+            double covered = 0;
+            int fetched = 0;
+            for (int step = 1; step <= 60 && index + step < segments.size() && covered < target; step++) {
                 String next = segments.get(index + step);
-                synchronized (cache) {
-                    if (cache.containsKey(next)) continue;
+                if (lengths != null && index + step < lengths.size()) covered += Math.max(0, lengths.get(index + step));
+                boolean have;
+                synchronized (cache) { have = cache.containsKey(next); }
+                if (!have && fetched < 40) {
+                    fill(next);
+                    fetched++;
                 }
-                fill(next);
+                if (covered <= 0 && fetched >= 12) break;
             }
         });
     }
@@ -221,7 +241,10 @@ final class RemoteMedia implements MediaHttp.Media {
         }
         StringBuilder rewritten = new StringBuilder();
         List<String> segments = new ArrayList<>();
+        List<Double> lengths = new ArrayList<>();
         boolean nextPlaylist = false;
+        boolean endList = false;
+        double pending = 0;
         for (String line : new String(body.toByteArray(), StandardCharsets.UTF_8).split("\\r?\\n")) {
             String text = line.trim();
             if (!text.isEmpty() && !text.startsWith("#")) {
@@ -229,10 +252,19 @@ final class RemoteMedia implements MediaHttp.Media {
                 rewritten.append(address);
                 if (!nextPlaylist) {
                     segments.add(address);
+                    lengths.add(pending);
+                    pending = 0;
                     synchronized (parents) { parents.put(address, path); }
                 }
                 nextPlaylist = false;
             } else {
+                if (text.startsWith("#EXTINF:")) {
+                    int comma = text.indexOf(',');
+                    String value = text.substring(8, comma > 8 ? comma : text.length());
+                    try { pending = Double.parseDouble(value.trim()); } catch (NumberFormatException ignored) {}
+                } else if (text.startsWith("#EXT-X-ENDLIST")) {
+                    endList = true;
+                }
                 Matcher matcher = URI_ATTRIBUTE.matcher(line);
                 StringBuffer attributes = new StringBuffer();
                 String extension = text.startsWith("#EXT-X-MAP:") ? ".mp4" :
@@ -246,7 +278,13 @@ final class RemoteMedia implements MediaHttp.Media {
             }
             rewritten.append('\n');
         }
-        if (!segments.isEmpty()) synchronized (order) { order.put(path, segments); }
+        if (!segments.isEmpty()) {
+            synchronized (order) {
+                order.put(path, segments);
+                timing.put(path, lengths);
+                open_ended.put(path, endList);
+            }
+        }
         return rewritten.toString().getBytes(StandardCharsets.UTF_8);
     }
 
