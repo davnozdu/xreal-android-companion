@@ -66,8 +66,10 @@ public final class PlayerActivity extends Activity {
         } else {
             // Reopened from Recents (after an update or when Android dropped the process):
             // Android hands back the original VIEW intent. Show it, but start from Stop.
+            // Android also relaunches a visible activity after an update or a crash with the same
+            // intent, without that flag: skip an intent we already played.
             boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-            openIntent(getIntent(), !fromHistory);
+            openIntent(getIntent(), !fromHistory && !alreadyPlayed(getIntent()));
         }
         render();
     }
@@ -77,6 +79,24 @@ public final class PlayerActivity extends Activity {
         setIntent(intent);
         openIntent(intent, true);
         render();
+    }
+
+    /** Kodi sends a unique handoff_id; other callers are identified by what they asked for. */
+    private static String intentId(Intent intent) {
+        String id = intent.getStringExtra("handoff_id");
+        if (id != null) return id;
+        Object position = intent.getExtras() == null ? null : intent.getExtras().get("position");
+        return intent.getAction() + "|" + intent.getData() + "|" + position + "|" + intent.getStringExtra("title");
+    }
+
+    private boolean alreadyPlayed(Intent intent) {
+        return intentId(intent).equals(getSharedPreferences(StreamService.PREFS, MODE_PRIVATE)
+                .getString("last_played_intent", null));
+    }
+
+    private void rememberPlayed(Intent intent) {
+        getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                .putString("last_played_intent", intentId(intent)).apply();
     }
 
     private void openIntent(Intent intent, boolean autoplay) {
@@ -105,7 +125,10 @@ public final class PlayerActivity extends Activity {
             String supplied = intent.getStringExtra("title");
             if (supplied != null && !supplied.trim().isEmpty()) title = supplied;
             Object offset = intent.getExtras() == null ? null : intent.getExtras().get("position");
-            if (autoplay) play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
+            if (autoplay) {
+                rememberPlayed(intent);
+                play(offset instanceof Number ? Math.max(0, ((Number)offset).longValue()) : 0);
+            }
         } else if (StreamService.current != null && StreamService.current.phase < StreamService.ENDED) {
             session = StreamService.current.id;
             title = StreamService.current.title;
