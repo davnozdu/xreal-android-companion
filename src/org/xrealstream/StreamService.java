@@ -64,6 +64,8 @@ public final class StreamService extends Service {
     // A released audio player has to load from scratch on resume (5+ s for YouTube through
     // the relay), so keep it prepared through ordinary pauses.
     private static final long RELEASE_PAUSED_AUDIO_MS = 20 * 60_000;
+    /** A resume after this long may find the glasses' player gone: allow reopening it */
+    private static final long REOPEN_AFTER_PAUSE_MS = 30_000;
     /** Paused: poll the glasses often at first (a temple resume is caught quickly), then rarely */
     private static final long PAUSED_FAST_POLL_MS = 2 * 60_000;
     private static final long AUDIO_HOLD_MS = 4000;
@@ -821,7 +823,7 @@ public final class StreamService extends Service {
                         if ("PAUSE".equals(operation) || "RESUME".equals(operation)) {
                             expectedPhase = "PAUSE".equals(operation) ? PAUSED : PLAYING;
                             if (expectedPhase == PLAYING && pausedSince != 0 &&
-                                    SystemClock.elapsedRealtime() - pausedSince >= RELEASE_PAUSED_AUDIO_MS) {
+                                    SystemClock.elapsedRealtime() - pausedSince >= REOPEN_AFTER_PAUSE_MS) {
                                 recoverUntil = SystemClock.elapsedRealtime() + RESUME_RECOVERY_WINDOW_MS;
                             }
                             phasePollUntil = SystemClock.elapsedRealtime() + 450;
@@ -836,7 +838,7 @@ public final class StreamService extends Service {
                         if (!reply.startsWith("OK ")) continue;
                         boolean playingReply = reply.startsWith("OK " + PLAYING + " ");
                         if (phase == PAUSED && pausedSince != 0 && playingReply &&
-                                lastResponse - pausedSince >= RELEASE_PAUSED_AUDIO_MS) {
+                                lastResponse - pausedSince >= REOPEN_AFTER_PAUSE_MS) {
                             recoverUntil = lastResponse + RESUME_RECOVERY_WINDOW_MS;
                         }
                         if ((reply.startsWith("OK " + ERROR + " ") || reply.startsWith("OK " + ENDED + " ")) &&
