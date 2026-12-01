@@ -89,7 +89,14 @@ public final class PlayerActivity extends Activity {
         return intent.getAction() + "|" + intent.getData() + "|" + position + "|" + intent.getStringExtra("title");
     }
 
+    /** Only a relaunch right after an update of this app replays the old intent; opening the
+     *  same file again later must play it (0.3.8 refused that). */
     private boolean alreadyPlayed(Intent intent) {
+        long updated = 0;
+        try {
+            updated = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+        if (System.currentTimeMillis() - updated > 120000) return false;
         return intentId(intent).equals(getSharedPreferences(StreamService.PREFS, MODE_PRIVATE)
                 .getString("last_played_intent", null));
     }
