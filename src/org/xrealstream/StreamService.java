@@ -1154,7 +1154,7 @@ public final class StreamService extends Service {
         return new String(bytes, StandardCharsets.UTF_8).replace("\uFFFD", "").trim();
     }
 
-    private static InetAddress usbAddress(InetAddress peer) throws IOException {
+    static InetAddress usbAddress(InetAddress peer) throws IOException {
         if (!(peer instanceof Inet4Address)) return null;
         Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
         while (interfaces != null && interfaces.hasMoreElements()) {

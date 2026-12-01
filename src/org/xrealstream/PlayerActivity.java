@@ -237,6 +237,9 @@ public final class PlayerActivity extends Activity {
         Button app = button("Приложение в очки (root)", 0xff313a56, TEXT);
         app.setOnClickListener(v -> chooseApp());
         add(media, app, 10);
+        Button plex = button(PlexLogin.status(this), 0xff313a56, TEXT);
+        plex.setOnClickListener(v -> PlexLogin.show(this, () -> plex.setText(PlexLogin.status(this))));
+        add(media, plex, 10);
         appSettings = button("", 0xff313a56, TEXT);
         appSettings.setOnClickListener(v -> chooseAppSettings());
         add(media, appSettings, 10);
