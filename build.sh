@@ -10,7 +10,11 @@ mkdir -p build dist
 # Постоянный ключ подписи: без него CI генерирует новый debug-ключ на каждый
 # запуск, и APK не устанавливается поверх предыдущей сборки
 # (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
-if [ -f ci/debug.keystore ]; then
+# CI: the key comes from the DEBUG_KEYSTORE_B64 secret; locally from the git-ignored
+# ci/debug.keystore (kept out of the public repository).
+if [ -n "${DEBUG_KEYSTORE_B64:-}" ]; then
+    printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > build/debug.keystore
+elif [ -f ci/debug.keystore ]; then
     cp -f ci/debug.keystore build/debug.keystore
 fi
 if [ ! -f build/debug.keystore ]; then

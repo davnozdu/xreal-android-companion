@@ -2,3 +2,4 @@
 /dist/
 /.gradle/
 /local.properties
+/ci/debug.keystore

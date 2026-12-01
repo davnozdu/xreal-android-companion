@@ -369,6 +369,7 @@ final class AppMirror implements MediaHttp.Media {
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(64);
         java.io.DataOutputStream msg = new java.io.DataOutputStream(bytes);
         if (part.length == 1 && "back".equals(part[0])) {
+            relaunchIfGone();
             for (int action = 0; action <= 1; action++) {   // KEYCODE_BACK down + up
                 msg.writeByte(TYPE_INJECT_KEYCODE);
                 msg.writeByte(action);
@@ -406,6 +407,50 @@ final class AppMirror implements MediaHttp.Media {
             out.flush();
         }
         return true;
+    }
+
+    private volatile long relaunchCheckAt;
+
+    /** "Back" on the app's first screen closes it, and the virtual display has no home screen:
+     *  look a moment later and start the app again if nothing of it is left on the display. */
+    private void relaunchIfGone() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - relaunchCheckAt < 800) return;   // one check per burst of presses
+        relaunchCheckAt = now;
+        Thread check = new Thread(() -> {
+            try {
+                Thread.sleep(1200);
+                int id = displayId;
+                if (closed || id < 0 || appOnDisplay(id)) return;
+                log("app left display " + id + " after back: starting it again");
+                byte[] name = packageName.getBytes(StandardCharsets.UTF_8);
+                synchronized (this) {
+                    OutputStream out = control.getOutputStream();
+                    out.write(new byte[]{(byte) TYPE_START_APP, (byte) name.length});
+                    out.write(name);
+                    out.flush();
+                }
+            } catch (IOException | InterruptedException e) {
+                log("relaunch check failed: " + e);
+            }
+        }, "xreal-app-relaunch");
+        check.setDaemon(true);
+        check.start();
+    }
+
+    private boolean appOnDisplay(int id) throws IOException, InterruptedException {
+        Process dump = new ProcessBuilder("su", "-c", "dumpsys activity activities").redirectErrorStream(true).start();
+        boolean inside = false, found = false;
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(dump.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+                String text = line.trim();
+                if (text.startsWith("Display #")) inside = text.startsWith("Display #" + id + " ");
+                else if (inside && text.contains("ActivityRecord") && text.contains(packageName)) found = true;
+            }
+        }
+        dump.waitFor();
+        return found;
     }
 
     private static int clamp(int value) { return Math.max(0, Math.min(10000, value)); }

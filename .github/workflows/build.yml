@@ -60,6 +60,7 @@ jobs:
       - name: Build debug APK
         env:
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: ./build.sh
 
       - name: Collect outputs
