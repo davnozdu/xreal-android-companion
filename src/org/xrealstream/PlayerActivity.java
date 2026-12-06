@@ -37,7 +37,7 @@ public final class PlayerActivity extends Activity {
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
     private Button appSettings;
-    private Button primary, stop, audioTracks, phoneButtons, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode;
+    private Button primary, stop, audioTracks, phoneButtons, btRemote, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
     private StreamService.State state;
@@ -155,6 +155,7 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        updateBtRemoteLabel();
         ui.post(refresh);
     }
 
@@ -293,6 +294,10 @@ public final class PlayerActivity extends Activity {
         phoneButtons.setOnClickListener(v -> choosePhoneButtons());
         add(controls, phoneButtons, 12);
         updatePhoneButtonsLabel();
+        btRemote = button("", 0xff313a56, TEXT);
+        btRemote.setOnClickListener(v -> chooseBtRemote());
+        add(controls, btRemote, 12);
+        updateBtRemoteLabel();
         pausedPoll = button("", 0xff313a56, TEXT);
         pausedPoll.setOnClickListener(v -> choosePausedPoll());
         add(controls, pausedPoll, 12);
@@ -453,6 +458,68 @@ public final class PlayerActivity extends Activity {
                 ? "Перемотка ±10 с" : "Громкость"));
     }
 
+    private void updateBtRemoteLabel() {
+        String dev = GlassRemoteBridge.selectedDevice(this);
+        String name = dev.isEmpty() ? "Выкл" : (GlassRemoteBridge.ALL_EXTERNAL.equals(dev) ? "Все пульты" : dev);
+        int step = GlassRemoteBridge.seekStep(this);
+        boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
+        btRemote.setText("Bluetooth-пульт в очки · " + name + " · ±" + step + " с"
+                + (!dev.isEmpty() && !globalOn ? " (вкл. перехват)" : ""));
+    }
+
+    private void chooseBtRemote() {
+        String dev = GlassRemoteBridge.selectedDevice(this);
+        String devLabel = dev.isEmpty() ? "Выкл" : (GlassRemoteBridge.ALL_EXTERNAL.equals(dev) ? "Все внешние пульты" : dev);
+        int step = GlassRemoteBridge.seekStep(this);
+        boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
+        String[] items = {
+                "Устройство: " + devLabel,
+                "Шаг перемотки в плеере: ±" + step + " с",
+                "Глобальный перехват (без root): " + (globalOn ? "Включён" : "Выключен — открыть настройки"),
+        };
+        new android.app.AlertDialog.Builder(this).setTitle("Проброс Bluetooth-пульта в очки")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        List<String> found = GlassRemoteBridge.listExternalInputDevices(this);
+                        List<String> labels = new ArrayList<>();
+                        List<String> values = new ArrayList<>();
+                        labels.add("Выкл (не пробрасывать)");
+                        values.add("");
+                        labels.add("Все внешние Bluetooth-пульты (авто)");
+                        values.add(GlassRemoteBridge.ALL_EXTERNAL);
+                        for (String name : found) {
+                            labels.add(name);
+                            values.add(name);
+                        }
+                        if (!dev.isEmpty() && !GlassRemoteBridge.ALL_EXTERNAL.equals(dev) && !values.contains(dev)) {
+                            labels.add(dev + " (не подключён)");
+                            values.add(dev);
+                        }
+                        int cur = Math.max(0, values.indexOf(dev));
+                        new android.app.AlertDialog.Builder(this).setTitle("Выберите Bluetooth-пульт")
+                                .setSingleChoiceItems(labels.toArray(new String[0]), cur, (d2, pick) -> {
+                                    GlassRemoteBridge.setSelectedDevice(this, values.get(pick));
+                                    updateBtRemoteLabel();
+                                    d2.dismiss();
+                                }).setNegativeButton("Отмена", null).show();
+                    } else if (which == 1) {
+                        String[] sLabels = {"10 секунд", "30 секунд", "60 секунд (1 минута)"};
+                        int cur = 0;
+                        for (int i = 0; i < GlassRemoteBridge.SEEK_CHOICES.length; i++) {
+                            if (GlassRemoteBridge.SEEK_CHOICES[i] == step) cur = i;
+                        }
+                        new android.app.AlertDialog.Builder(this).setTitle("Шаг перемотки в плеере")
+                                .setSingleChoiceItems(sLabels, cur, (d2, pick) -> {
+                                    GlassRemoteBridge.setSeekStep(this, GlassRemoteBridge.SEEK_CHOICES[pick]);
+                                    updateBtRemoteLabel();
+                                    d2.dismiss();
+                                }).setNegativeButton("Отмена", null).show();
+                    } else if (which == 2) {
+                        startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    }
+                }).setNegativeButton("Закрыть", null).show();
+    }
+
     private void updatePausedPollLabel() {
         pausedPoll.setText("Опрос очков на паузе · " + StreamService.PAUSED_POLL_LABELS[StreamService.pausedPoll(this)]);
     }
@@ -597,6 +664,7 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (GlassRemoteBridge.handleKeyEvent(this, event)) return true;
         int code = event.getKeyCode();
         StreamService.State playing = StreamService.current;
         if (playing != null && playing.id.equals(session) &&
