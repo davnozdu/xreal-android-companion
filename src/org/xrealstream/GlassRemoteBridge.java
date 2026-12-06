@@ -6,6 +6,9 @@ import android.hardware.input.InputManager;
 import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -27,6 +30,7 @@ import java.util.concurrent.Executors;
 public final class GlassRemoteBridge {
     public static final String PREF_DEVICE = "bt_remote_device";      // "" = off, "*" = all external, or device name prefix
     public static final String PREF_SEEK_STEP = "bt_remote_seek_step"; // 10, 30, 60 seconds
+    public static final String PREF_USE_ROOT = "bt_remote_use_root";   // true = run bundled root daemon (works with screen OFF)
     public static final String ALL_EXTERNAL = "*";
     public static final int[] SEEK_CHOICES = {10, 30, 60};
 
@@ -61,6 +65,54 @@ public final class GlassRemoteBridge {
         if (name != null && !name.isEmpty()) {
             sendSeekStep(seekStep(ctx));
         }
+        syncRootDaemon(ctx);
+    }
+
+    public static boolean useRoot(Context ctx) {
+        return ctx.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(PREF_USE_ROOT, false);
+    }
+
+    public static void setUseRoot(Context ctx, boolean enabled) {
+        ctx.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_USE_ROOT, enabled).apply();
+        syncRootDaemon(ctx);
+    }
+
+    /** Starts or stops the bundled root xreal_rc_phone daemon (works even with phone screen OFF). */
+    public static void syncRootDaemon(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        final boolean rootOn = useRoot(app);
+        final String dev = selectedDevice(app);
+        IO.execute(() -> {
+            try {
+                if (!rootOn || dev.isEmpty()) {
+                    runSu("killall xreal_rc_phone 2>/dev/null || true");
+                    return;
+                }
+                File bin = new File(app.getFilesDir(), "xreal_rc_phone");
+                try (InputStream in = app.getAssets().open("xreal_rc_phone");
+                     FileOutputStream out = new FileOutputStream(bin)) {
+                    byte[] buf = new byte[16384];
+                    int r;
+                    while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                }
+                String match = ALL_EXTERNAL.equals(dev) ? "" : dev.replace("'", "");
+                String cmd = "chmod 755 '" + bin.getAbsolutePath() + "'; "
+                        + "killall xreal_rc_phone 2>/dev/null || true; "
+                        + "nohup '" + bin.getAbsolutePath() + "' --match '" + match
+                        + "' --ip " + GLASS_IP + " --port " + RC_PORT
+                        + " >/dev/null 2>&1 </dev/null &";
+                runSu(cmd);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static void runSu(String cmd) {
+        try {
+            Process p = new ProcessBuilder("su", "-c", cmd).start();
+            p.waitFor();
+        } catch (Throwable ignored) {}
     }
 
     public static int seekStep(Context ctx) {

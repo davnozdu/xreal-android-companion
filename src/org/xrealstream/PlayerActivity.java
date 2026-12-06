@@ -245,6 +245,10 @@ public final class PlayerActivity extends Activity {
         appSettings.setOnClickListener(v -> chooseAppSettings());
         add(media, appSettings, 10);
         updateAppSettingsLabel();
+        btRemote = button("", 0xff313a56, TEXT);
+        btRemote.setOnClickListener(v -> chooseBtRemote());
+        add(media, btRemote, 10);
+        updateBtRemoteLabel();
 
         LinearLayout controls = card();
         add(column, controls, 13);
@@ -294,10 +298,6 @@ public final class PlayerActivity extends Activity {
         phoneButtons.setOnClickListener(v -> choosePhoneButtons());
         add(controls, phoneButtons, 12);
         updatePhoneButtonsLabel();
-        btRemote = button("", 0xff313a56, TEXT);
-        btRemote.setOnClickListener(v -> chooseBtRemote());
-        add(controls, btRemote, 12);
-        updateBtRemoteLabel();
         pausedPoll = button("", 0xff313a56, TEXT);
         pausedPoll.setOnClickListener(v -> choosePausedPoll());
         add(controls, pausedPoll, 12);
@@ -462,20 +462,23 @@ public final class PlayerActivity extends Activity {
         String dev = GlassRemoteBridge.selectedDevice(this);
         String name = dev.isEmpty() ? "Выкл" : (GlassRemoteBridge.ALL_EXTERNAL.equals(dev) ? "Все пульты" : dev);
         int step = GlassRemoteBridge.seekStep(this);
+        boolean rootOn = GlassRemoteBridge.useRoot(this);
         boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
-        btRemote.setText("Bluetooth-пульт в очки · " + name + " · ±" + step + " с"
-                + (!dev.isEmpty() && !globalOn ? " (вкл. перехват)" : ""));
+        String mode = rootOn ? "root" : (globalOn ? "без root" : "настроить");
+        btRemote.setText("Bluetooth-пульт · " + name + " · ±" + step + " с (" + mode + ")");
     }
 
     private void chooseBtRemote() {
         String dev = GlassRemoteBridge.selectedDevice(this);
         String devLabel = dev.isEmpty() ? "Выкл" : (GlassRemoteBridge.ALL_EXTERNAL.equals(dev) ? "Все внешние пульты" : dev);
         int step = GlassRemoteBridge.seekStep(this);
+        boolean rootOn = GlassRemoteBridge.useRoot(this);
         boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
         String[] items = {
-                "Устройство: " + devLabel,
+                "Выбрать пульт: " + devLabel,
                 "Шаг перемотки в плеере: ±" + step + " с",
-                "Глобальный перехват (без root): " + (globalOn ? "Включён" : "Выключен — открыть настройки"),
+                "Использовать root (при выключенном экране): " + (rootOn ? "Вкл" : "Выкл"),
+                "Без root (Специальные возможности): " + (globalOn ? "Включён" : "Открыть настройки"),
         };
         new android.app.AlertDialog.Builder(this).setTitle("Проброс Bluetooth-пульта в очки")
                 .setItems(items, (dialog, which) -> {
@@ -515,6 +518,10 @@ public final class PlayerActivity extends Activity {
                                     d2.dismiss();
                                 }).setNegativeButton("Отмена", null).show();
                     } else if (which == 2) {
+                        GlassRemoteBridge.setUseRoot(this, !rootOn);
+                        updateBtRemoteLabel();
+                        chooseBtRemote();
+                    } else if (which == 3) {
                         startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
                     }
                 }).setNegativeButton("Закрыть", null).show();
