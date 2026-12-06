@@ -461,11 +461,11 @@ public final class PlayerActivity extends Activity {
     private void updateBtRemoteLabel() {
         String dev = GlassRemoteBridge.selectedDevice(this);
         String name = dev.isEmpty() ? "Выкл" : (GlassRemoteBridge.ALL_EXTERNAL.equals(dev) ? "Все пульты" : dev);
-        int step = GlassRemoteBridge.seekStep(this);
+        String stepText = GlassRemoteBridge.formatSeekStep(GlassRemoteBridge.seekStep(this));
         boolean rootOn = GlassRemoteBridge.useRoot(this);
         boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
         String mode = rootOn ? "root" : (globalOn ? "без root" : "настроить");
-        btRemote.setText("Bluetooth-пульт · " + name + " · ±" + step + " с (" + mode + ")");
+        btRemote.setText("Bluetooth-пульт · " + name + " · ±" + stepText + " (" + mode + ")");
     }
 
     private void chooseBtRemote() {
@@ -476,7 +476,7 @@ public final class PlayerActivity extends Activity {
         boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
         String[] items = {
                 "Выбрать пульт: " + devLabel,
-                "Шаг перемотки в плеере: ±" + step + " с",
+                "Шаг перемотки в плеере: ±" + GlassRemoteBridge.formatSeekStep(step),
                 "Использовать root (при выключенном экране): " + (rootOn ? "Вкл" : "Выкл"),
                 "Без root (Специальные возможности): " + (globalOn ? "Включён" : "Открыть настройки"),
         };
@@ -506,17 +506,49 @@ public final class PlayerActivity extends Activity {
                                     d2.dismiss();
                                 }).setNegativeButton("Отмена", null).show();
                     } else if (which == 1) {
-                        String[] sLabels = {"10 секунд", "30 секунд", "60 секунд (1 минута)"};
-                        int cur = 0;
-                        for (int i = 0; i < GlassRemoteBridge.SEEK_CHOICES.length; i++) {
-                            if (GlassRemoteBridge.SEEK_CHOICES[i] == step) cur = i;
+                        int[] choices = GlassRemoteBridge.SEEK_CHOICES;
+                        int curIdx = 0;
+                        for (int i = 0; i < choices.length; i++) {
+                            if (choices[i] <= step) curIdx = i;
                         }
-                        new android.app.AlertDialog.Builder(this).setTitle("Шаг перемотки в плеере")
-                                .setSingleChoiceItems(sLabels, cur, (d2, pick) -> {
-                                    GlassRemoteBridge.setSeekStep(this, GlassRemoteBridge.SEEK_CHOICES[pick]);
+                        LinearLayout box = new LinearLayout(this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(24), dp(18), dp(24), dp(8));
+                        TextView preview = new TextView(this);
+                        preview.setTextSize(22);
+                        preview.setTextColor(TEXT);
+                        preview.setGravity(Gravity.CENTER_HORIZONTAL);
+                        preview.setText("±" + GlassRemoteBridge.formatSeekStep(choices[curIdx]));
+                        box.addView(preview);
+                        SeekBar bar = slider(choices.length - 1);
+                        bar.setProgress(curIdx);
+                        final int[] pickedSec = {choices[curIdx]};
+                        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                            public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                                pickedSec[0] = choices[p];
+                                preview.setText("±" + GlassRemoteBridge.formatSeekStep(pickedSec[0]));
+                            }
+                            public void onStartTrackingTouch(SeekBar sb) {}
+                            public void onStopTrackingTouch(SeekBar sb) {}
+                        });
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                        lp.topMargin = dp(16);
+                        box.addView(bar, lp);
+                        TextView hint = new TextView(this);
+                        hint.setText("От 10 секунд до 20 минут");
+                        hint.setTextSize(13);
+                        hint.setTextColor(MUTED);
+                        hint.setGravity(Gravity.CENTER_HORIZONTAL);
+                        box.addView(hint);
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle("Шаг перемотки в плеере")
+                                .setView(box)
+                                .setPositiveButton("Сохранить", (d2, btn) -> {
+                                    GlassRemoteBridge.setSeekStep(this, pickedSec[0]);
                                     updateBtRemoteLabel();
-                                    d2.dismiss();
-                                }).setNegativeButton("Отмена", null).show();
+                                })
+                                .setNegativeButton("Отмена", null)
+                                .show();
                     } else if (which == 2) {
                         GlassRemoteBridge.setUseRoot(this, !rootOn);
                         updateBtRemoteLabel();

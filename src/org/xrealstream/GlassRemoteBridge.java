@@ -36,7 +36,17 @@ public final class GlassRemoteBridge {
     public static final String PREF_SEEK_STEP = "bt_remote_seek_step"; // 10, 30, 60 seconds
     public static final String PREF_USE_ROOT = "bt_remote_use_root";   // true = run bundled root daemon (works with screen OFF)
     public static final String ALL_EXTERNAL = "*";
-    public static final int[] SEEK_CHOICES = {10, 30, 60};
+    public static final int[] SEEK_CHOICES = {
+            10, 15, 20, 30, 45,
+            60, 90, 120, 180, 240, 300,
+            420, 600, 900, 1200
+    };
+
+    public static String formatSeekStep(int sec) {
+        if (sec < 60) return sec + " с";
+        int m = sec / 60, s = sec % 60;
+        return s == 0 ? (m + " мин") : (m + " мин " + s + " с");
+    }
 
     private static final String GLASS_IP = "169.254.1.1";
     private static final int RC_PORT = 8769;
