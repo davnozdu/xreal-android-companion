@@ -3,6 +3,10 @@ package org.xrealstream;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.hardware.input.InputManager;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -51,6 +55,8 @@ public final class GlassRemoteBridge {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static DatagramSocket sharedSocket;
     private static InetAddress glassAddr;
+
+    private static Context appCtx;
 
     private GlassRemoteBridge() {}
 
@@ -186,6 +192,7 @@ public final class GlassRemoteBridge {
 
     /** Returns true if the event matched the selected Bluetooth remote and was forwarded to the glasses. */
     public static boolean handleKeyEvent(Context ctx, KeyEvent event) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         if (event == null) return false;
         String filter = selectedDevice(ctx);
         if (filter.isEmpty()) return false;
@@ -277,11 +284,31 @@ public final class GlassRemoteBridge {
         }
     }
 
+    private static void bindToGlassNetwork(DatagramSocket sock) {
+        if (appCtx == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            for (Network net : cm.getAllNetworks()) {
+                LinkProperties lp = cm.getLinkProperties(net);
+                if (lp == null) continue;
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    InetAddress a = la.getAddress();
+                    if (a != null && a.getHostAddress() != null && a.getHostAddress().startsWith("169.254.")) {
+                        net.bindSocket(sock);
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void sendPacket(int code, int value) {
         IO.execute(() -> {
             try {
                 if (sharedSocket == null || sharedSocket.isClosed()) {
                     sharedSocket = new DatagramSocket();
+                    bindToGlassNetwork(sharedSocket);
                 }
                 if (glassAddr == null) {
                     glassAddr = InetAddress.getByName(GLASS_IP);
@@ -291,7 +318,12 @@ public final class GlassRemoteBridge {
                         .putShort((short) (code & 0xFFFF))
                         .putShort((short) (value & 0xFFFF))
                         .array();
-                sharedSocket.send(new DatagramPacket(buf, buf.length, glassAddr, RC_PORT));
+                try {
+                    sharedSocket.send(new DatagramPacket(buf, buf.length, glassAddr, RC_PORT));
+                } catch (Throwable retry) {
+                    bindToGlassNetwork(sharedSocket);
+                    sharedSocket.send(new DatagramPacket(buf, buf.length, glassAddr, RC_PORT));
+                }
             } catch (Throwable ignored) {}
         });
     }
