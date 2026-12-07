@@ -60,6 +60,8 @@ public final class GlassRemoteBridge {
     private static final int RC_MACRO_4X_X = 0xFF02;
     private static final int RC_MACRO_SEEK_FWD = 0xFF03;
     private static final int RC_MACRO_SEEK_BACK = 0xFF04;
+    private static final int RC_DPAD_UP = 0xFF05;
+    private static final int RC_DPAD_DOWN = 0xFF06;
     private static final int RC_CMD_SET_SEEK_STEP = 0xFF10;
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -76,6 +78,7 @@ public final class GlassRemoteBridge {
     }
 
     public static void setSelectedDevice(Context ctx, String name) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         ctx.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).edit()
                 .putString(PREF_DEVICE, name == null ? "" : name).apply();
         if (name != null && !name.isEmpty()) {
@@ -137,6 +140,7 @@ public final class GlassRemoteBridge {
     }
 
     public static void setSeekStep(Context ctx, int seconds) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         ctx.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE).edit()
                 .putInt(PREF_SEEK_STEP, seconds).apply();
         sendSeekStep(seconds);
@@ -246,15 +250,19 @@ public final class GlassRemoteBridge {
 
     private static int mapKeyCode(int keyCode) {
         switch (keyCode) {
-            case KeyEvent.KEYCODE_DPAD_UP:
             case KeyEvent.KEYCODE_VOLUME_UP:
-            case KeyEvent.KEYCODE_PAGE_UP:
                 return GLASS_KEY_UP;
 
-            case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
-            case KeyEvent.KEYCODE_PAGE_DOWN:
                 return GLASS_KEY_DOWN;
+
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_PAGE_UP:
+                return RC_DPAD_UP;
+
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+                return RC_DPAD_DOWN;
 
             case KeyEvent.KEYCODE_DPAD_RIGHT:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
