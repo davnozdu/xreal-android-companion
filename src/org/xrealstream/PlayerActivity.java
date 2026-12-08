@@ -249,6 +249,9 @@ public final class PlayerActivity extends Activity {
         btRemote.setOnClickListener(v -> chooseBtRemote());
         add(media, btRemote, 10);
         updateBtRemoteLabel();
+        Button assistBtn = button("ИИ-ассистент (фото, скриншоты, диалоги)", 0xff313a56, TEXT);
+        assistBtn.setOnClickListener(v -> AssistCompanion.show(this));
+        add(media, assistBtn, 10);
 
         LinearLayout controls = card();
         add(column, controls, 13);
