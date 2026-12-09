@@ -50,7 +50,8 @@ final class XBulk {
     private final UsbDeviceConnection conn;
     private final UsbInterface intf;
     private final UsbEndpoint out, in;
-    private final int xferMax;
+    private volatile int xferMax;
+    private static final int READ_MAX = 16 * 1024;   // a multiple of 512; larger reads failed on a OnePlus
     private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
     private final Object writeLock = new Object();
     private final Object helloLock = new Object();
@@ -204,6 +205,12 @@ final class XBulk {
             for (int pos = 0; pos < buf.length; ) {
                 int n = Math.min(xferMax, buf.length - pos);
                 int w = conn.bulkTransfer(out, buf, pos, n, 5000);
+                if (w <= 0 && xferMax > READ_MAX) {
+                    // Some kernels refuse large usbfs transfers: fall back to 16 KB pieces.
+                    xferMax = READ_MAX;
+                    Log.i(TAG, "USB tunnel: large writes refused, using 16 KB");
+                    continue;
+                }
                 if (w <= 0) {
                     close();
                     throw new IOException("USB write failed");
@@ -227,7 +234,7 @@ final class XBulk {
         byte[] acc = new byte[HDR + WINDOW + rb.length];
         int have = 0;
         while (!dead) {
-            int n = conn.bulkTransfer(in, rb, Math.min(rb.length, xferMax), 1000);
+            int n = conn.bulkTransfer(in, rb, READ_MAX, 1000);
             if (n < 0) {
                 // timeout or error: PINGs arrive every second, so a long silence is handled below
                 if (SystemClock.elapsedRealtime() - lastRx > 3000 && linked) {
