@@ -167,11 +167,20 @@ final class XBulk {
 
     /** True when 127.0.0.1:port leads to a listening launcher on the glasses. A refused local
      *  connect (no daemon) returns at once. */
+    /** 127.0.0.1, not InetAddress.getLoopbackAddress(): that is ::1 on Android, and the
+     *  daemon listens on IPv4 only. */
+    static final InetAddress LOOPBACK4 = loopback4();
+
+    private static InetAddress loopback4() {
+        try { return InetAddress.getByAddress("localhost", new byte[]{127, 0, 0, 1}); }
+        catch (java.net.UnknownHostException e) { return InetAddress.getLoopbackAddress(); }
+    }
+
     static boolean launcherAnswers(int port, long timeoutMs) {
         long until = SystemClock.elapsedRealtime() + timeoutMs;
         while (SystemClock.elapsedRealtime() < until) {
             try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 500);
+                s.connect(new InetSocketAddress(LOOPBACK4, port), 500);
                 s.setSoTimeout(300);
                 // Refused on the glasses = RESET = EOF here. Accepted = the launcher waits for a line.
                 if (s.getInputStream().read() < 0) {

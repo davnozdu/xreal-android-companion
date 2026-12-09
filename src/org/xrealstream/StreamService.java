@@ -1015,7 +1015,7 @@ public final class StreamService extends Service {
             // anything else keeps the USB network path below.
             if (XBulk.launcherAnswers(XBulk.DAEMON_CONTROL_PORT, 2000)) {
                 // rooted phone: the cast-cancel module's daemon already holds the tunnel
-                phone = glasses = InetAddress.getLoopbackAddress();
+                phone = glasses = XBulk.LOOPBACK4;
                 controlPort = XBulk.DAEMON_CONTROL_PORT;
                 Log.i("XrealStream", "Using the USB tunnel (phone daemon)");
                 return;
