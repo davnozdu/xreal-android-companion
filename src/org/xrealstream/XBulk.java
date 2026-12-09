@@ -322,18 +322,16 @@ final class XBulk {
 
     private void openFromGlasses(int sid, int port) {
         if (port != MediaHttp.PORT || (sid & 0x8000) != 0) { sendQuiet(T_RESET, sid, null); return; }
-        // Connecting to our own server is immediate; do it off the reader thread anyway.
-        Thread t = new Thread(() -> {
-            try {
-                Socket c = new Socket();
-                c.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 1000);
-                new Stream(sid, c).start();
-            } catch (IOException e) {
-                sendQuiet(T_RESET, sid, null);
-            }
-        }, "xbulk-open");
-        t.setDaemon(true);
-        t.start();
+        // Connect right here on the reader thread: the glasses send the player's request
+        // right behind OPEN, and it must find the stream registered. A loopback connect to a
+        // listening (or absent) server completes or fails at once.
+        try {
+            Socket c = new Socket();
+            c.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 500);
+            new Stream(sid, c).start();
+        } catch (IOException e) {
+            sendQuiet(T_RESET, sid, null);
+        }
     }
 
     private void acceptControl() {
