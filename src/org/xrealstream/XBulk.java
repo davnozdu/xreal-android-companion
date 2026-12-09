@@ -158,10 +158,20 @@ final class XBulk {
 
     /** The launcher opens its tunnel listener up to ~1 s after the session starts: wait for it. */
     boolean waitForLauncher(long timeoutMs) {
+        return !dead && launcherAnswers(controlPort(), timeoutMs);
+    }
+
+    /** Port of the rooted phone's xbulk-phone daemon (cast-cancel module), which owns the USB
+     *  interface when installed; it forwards here to the glasses' launcher. */
+    static final int DAEMON_CONTROL_PORT = 18764;
+
+    /** True when 127.0.0.1:port leads to a listening launcher on the glasses. A refused local
+     *  connect (no daemon) returns at once. */
+    static boolean launcherAnswers(int port, long timeoutMs) {
         long until = SystemClock.elapsedRealtime() + timeoutMs;
-        while (!dead && SystemClock.elapsedRealtime() < until) {
+        while (SystemClock.elapsedRealtime() < until) {
             try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), controlPort()), 500);
+                s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 500);
                 s.setSoTimeout(300);
                 // Refused on the glasses = RESET = EOF here. Accepted = the launcher waits for a line.
                 if (s.getInputStream().read() < 0) {
@@ -171,6 +181,8 @@ final class XBulk {
                 return true;
             } catch (SocketTimeoutException e) {
                 return true;
+            } catch (java.net.ConnectException e) {
+                return false;   // nothing listens here
             } catch (IOException e) {
                 SystemClock.sleep(150);
             }
