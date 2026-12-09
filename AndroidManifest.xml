@@ -48,6 +48,17 @@
         </activity>
         <activity android:name=".BackgroundPlaybackActivity" android:exported="true"
                   android:theme="@android:style/Theme.NoDisplay"/>
+        <!-- USB Tunnel: Android offers XREAL Stream when glasses with the tunnel interface
+             (class ff/58/01, only present while "USB Tunnel" is on in the glasses' settings)
+             are attached; "always" makes the USB permission permanent for them. -->
+        <activity android:name=".UsbAttachActivity" android:exported="true"
+                  android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                       android:resource="@xml/xbulk_device_filter"/>
+        </activity>
         <service android:name=".StreamService" android:exported="false"
                  android:foregroundServiceType="connectedDevice|mediaPlayback"/>
         <!-- Debug SSH relay to the glasses; only adb shell holds DUMP, see DebugRelay. -->

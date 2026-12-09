@@ -1,0 +1,422 @@
+package org.xrealstream;
+
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * USB Tunnel (xreal-xbulk, PROTOCOL.md): TCP streams to the glasses over their raw USB bulk
+ * interface instead of the USB network. The glasses expose the interface only when "USB Tunnel"
+ * is on in their settings; without it, without permission or on any failure the caller keeps the
+ * network path. One link per process; it is reused across sessions while the glasses stay
+ * attached and reopened after a drop.
+ *
+ * Glasses -> phone streams (port 8765) go to this phone's 127.0.0.1:8765 (MediaHttp).
+ * Phone -> glasses: connect to 127.0.0.1:{@link #controlPort()} here to reach the glasses' 8764.
+ */
+final class XBulk {
+    private static final String TAG = "XrealStream";
+    static final int VID = 0x3318, CLASS = 0xff, SUBCLASS = 0x58, PROTOCOL = 0x01;
+    private static final int T_HELLO = 1, T_OPEN = 2, T_DATA = 5, T_CLOSE = 6, T_CREDIT = 7, T_RESET = 8,
+            T_PAD = 9, T_PING = 10;
+    private static final int HDR = 8, WINDOW = 1 << 20;
+    private static final String ACTION_PERMISSION = "org.xrealstream.USB_PERMISSION";
+
+    private static XBulk current;
+    private static long permissionAskedFor = -1;
+
+    private final UsbDeviceConnection conn;
+    private final UsbInterface intf;
+    private final UsbEndpoint out, in;
+    private final int xferMax;
+    private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
+    private final Object writeLock = new Object();
+    private final Object helloLock = new Object();
+    private volatile boolean dead, linked;
+    private volatile long lastRx, lastTx;
+    private volatile int peerWindow = 256 * 1024;
+    private int nextSid = 0x8001;
+    private ServerSocket control;
+    private final String deviceName;
+
+    /** A working link to the glasses' tunnel, or null (use the USB network). Never blocks > ~1.5 s. */
+    static synchronized XBulk link(Context context) {
+        if (current != null && !current.dead) return current;
+        current = null;
+        UsbManager usb = context.getSystemService(UsbManager.class);
+        if (usb == null) return null;
+        for (UsbDevice device : usb.getDeviceList().values()) {
+            if (device.getVendorId() != VID) continue;
+            UsbInterface found = null;
+            for (int i = 0; i < device.getInterfaceCount(); i++) {
+                UsbInterface f = device.getInterface(i);
+                if (f.getInterfaceClass() == CLASS && f.getInterfaceSubclass() == SUBCLASS
+                        && f.getInterfaceProtocol() == PROTOCOL) found = f;
+            }
+            if (found == null) continue;
+            if (!usb.hasPermission(device)) {
+                // Ask once per attach; this session goes over the network meanwhile.
+                if (permissionAskedFor != device.getDeviceId()) {
+                    permissionAskedFor = device.getDeviceId();
+                    Intent intent = new Intent(ACTION_PERMISSION).setPackage(context.getPackageName());
+                    int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                    usb.requestPermission(device, PendingIntent.getBroadcast(context, 0, intent, flags));
+                    Log.i(TAG, "USB tunnel: asked for permission");
+                }
+                return null;
+            }
+            try {
+                XBulk x = new XBulk(usb, device, found);
+                if (x.handshake()) {
+                    current = x;
+                    Log.i(TAG, "USB tunnel: linked, control port " + x.controlPort());
+                    return x;
+                }
+                Log.i(TAG, "USB tunnel: no HELLO from the glasses");
+                x.close();
+            } catch (IOException | RuntimeException e) {
+                Log.i(TAG, "USB tunnel: " + e);
+            }
+        }
+        return null;
+    }
+
+    private XBulk(UsbManager usb, UsbDevice device, UsbInterface f) throws IOException {
+        deviceName = device.getDeviceName();
+        UsbEndpoint o = null, i = null;
+        for (int k = 0; k < f.getEndpointCount(); k++) {
+            UsbEndpoint e = f.getEndpoint(k);
+            if (e.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+            if (e.getDirection() == UsbConstants.USB_DIR_OUT) o = e; else i = e;
+        }
+        if (o == null || i == null) throw new IOException("no bulk endpoints");
+        UsbDeviceConnection c = usb.openDevice(device);
+        if (c == null) throw new IOException("openDevice failed");
+        if (!c.claimInterface(f, true)) {
+            c.close();
+            throw new IOException("claimInterface failed");
+        }
+        conn = c;
+        intf = f;
+        out = o;
+        in = i;
+        // Before Android 9 a single bulk transfer is capped at 16 KB.
+        xferMax = Build.VERSION.SDK_INT >= 28 ? 256 * 1024 : 16 * 1024;
+        Thread r = new Thread(this::reader, "xbulk-rx");
+        r.setDaemon(true);
+        r.start();
+    }
+
+    private boolean handshake() throws IOException {
+        ByteBuffer h = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putInt(WINDOW);
+        send(T_HELLO, 0, h.array(), 0, 8);
+        synchronized (helloLock) {
+            long until = SystemClock.elapsedRealtime() + 1000;
+            while (!linked && !dead) {
+                long left = until - SystemClock.elapsedRealtime();
+                if (left <= 0) break;
+                try { helloLock.wait(left); } catch (InterruptedException e) { return false; }
+            }
+        }
+        if (!linked) return false;
+        control = new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
+        Thread a = new Thread(this::acceptControl, "xbulk-ctl");
+        a.setDaemon(true);
+        a.start();
+        Thread p = new Thread(this::keepalive, "xbulk-ping");
+        p.setDaemon(true);
+        p.start();
+        return true;
+    }
+
+    int controlPort() { return control.getLocalPort(); }
+
+    boolean alive() { return !dead; }
+
+    /** The launcher opens its tunnel listener up to ~1 s after the session starts: wait for it. */
+    boolean waitForLauncher(long timeoutMs) {
+        long until = SystemClock.elapsedRealtime() + timeoutMs;
+        while (!dead && SystemClock.elapsedRealtime() < until) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), controlPort()), 500);
+                s.setSoTimeout(300);
+                // Refused on the glasses = RESET = EOF here. Accepted = the launcher waits for a line.
+                if (s.getInputStream().read() < 0) {
+                    SystemClock.sleep(150);
+                    continue;
+                }
+                return true;
+            } catch (SocketTimeoutException e) {
+                return true;
+            } catch (IOException e) {
+                SystemClock.sleep(150);
+            }
+        }
+        return false;
+    }
+
+    synchronized void close() {
+        if (dead) return;
+        dead = true;
+        for (Stream s : streams.values()) s.kill();
+        streams.clear();
+        try { if (control != null) control.close(); } catch (IOException ignored) {}
+        try { conn.releaseInterface(intf); } catch (RuntimeException ignored) {}
+        conn.close();
+        synchronized (helloLock) { helloLock.notifyAll(); }
+        Log.i(TAG, "USB tunnel: closed (" + deviceName + ")");
+    }
+
+    // ---- framing ----
+
+    private void send(int type, int sid, byte[] pay, int off, int len) throws IOException {
+        int total = HDR + len;
+        boolean pad = total % 512 == 0;
+        byte[] buf = new byte[total + (pad ? HDR + 1 : 0)];
+        ByteBuffer b = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        b.put((byte) type).put((byte) 0).putShort((short) sid).putInt(len);
+        if (len > 0) b.put(pay, off, len);
+        if (pad) b.put((byte) T_PAD).put((byte) 0).putShort((short) 0).putInt(1).put((byte) 0);
+        synchronized (writeLock) {
+            if (dead) throw new IOException("tunnel closed");
+            for (int pos = 0; pos < buf.length; ) {
+                int n = Math.min(xferMax, buf.length - pos);
+                int w = conn.bulkTransfer(out, buf, pos, n, 5000);
+                if (w <= 0) {
+                    close();
+                    throw new IOException("USB write failed");
+                }
+                pos += w;
+            }
+            lastTx = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private void sendQuiet(int type, int sid, byte[] pay) {
+        try { send(type, sid, pay, 0, pay == null ? 0 : pay.length); } catch (IOException ignored) {}
+    }
+
+    private static byte[] u32(int v) {
+        return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array();
+    }
+
+    private void reader() {
+        byte[] rb = new byte[256 * 1024];
+        byte[] acc = new byte[HDR + WINDOW + rb.length];
+        int have = 0;
+        while (!dead) {
+            int n = conn.bulkTransfer(in, rb, Math.min(rb.length, xferMax), 1000);
+            if (n < 0) {
+                // timeout or error: PINGs arrive every second, so a long silence is handled below
+                if (SystemClock.elapsedRealtime() - lastRx > 3000 && linked) {
+                    Log.i(TAG, "USB tunnel: glasses silent for 3 s");
+                    close();
+                }
+                continue;
+            }
+            if (have + n > acc.length) { close(); return; }
+            System.arraycopy(rb, 0, acc, have, n);
+            have += n;
+            int off = 0;
+            while (have - off >= HDR) {
+                ByteBuffer b = ByteBuffer.wrap(acc, off, HDR).order(ByteOrder.LITTLE_ENDIAN);
+                int type = b.get() & 0xff;
+                b.get();
+                int sid = b.getShort() & 0xffff;
+                int len = b.getInt();
+                if (len < 0 || len > WINDOW) { close(); return; }
+                if (have - off < HDR + len) break;
+                handle(type, sid, acc, off + HDR, len);
+                off += HDR + len;
+            }
+            if (off > 0) {
+                System.arraycopy(acc, off, acc, 0, have - off);
+                have -= off;
+            }
+        }
+    }
+
+    private void handle(int type, int sid, byte[] buf, int off, int len) {
+        lastRx = SystemClock.elapsedRealtime();
+        ByteBuffer p = ByteBuffer.wrap(buf, off, len).order(ByteOrder.LITTLE_ENDIAN);
+        if (type == T_HELLO) {
+            if (len >= 8 && p.getInt() == 1) {
+                peerWindow = p.getInt();
+                synchronized (helloLock) {
+                    linked = true;
+                    helloLock.notifyAll();
+                }
+            }
+            return;
+        }
+        if (!linked) return;  // anything before our HELLO answer belongs to an older session
+        Stream s = streams.get(sid);
+        switch (type) {
+            case T_OPEN:
+                openFromGlasses(sid, len >= 2 ? p.getShort() & 0xffff : 0);
+                break;
+            case T_DATA:
+                if (s == null) { sendQuiet(T_RESET, sid, null); break; }
+                try {
+                    s.socket.getOutputStream().write(buf, off, len);
+                    send(T_CREDIT, sid, u32(len), 0, 4);
+                } catch (IOException e) {
+                    sendQuiet(T_RESET, sid, null);
+                    s.kill();
+                }
+                break;
+            case T_CLOSE:
+                if (s != null) s.peerClosed();
+                break;
+            case T_CREDIT:
+                if (s != null && len >= 4) s.addCredit(p.getInt());
+                break;
+            case T_RESET:
+                if (s != null) s.kill();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void openFromGlasses(int sid, int port) {
+        if (port != MediaHttp.PORT || (sid & 0x8000) != 0) { sendQuiet(T_RESET, sid, null); return; }
+        // Connecting to our own server is immediate; do it off the reader thread anyway.
+        Thread t = new Thread(() -> {
+            try {
+                Socket c = new Socket();
+                c.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 1000);
+                new Stream(sid, c).start();
+            } catch (IOException e) {
+                sendQuiet(T_RESET, sid, null);
+            }
+        }, "xbulk-open");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void acceptControl() {
+        while (!dead) {
+            Socket c;
+            try { c = control.accept(); } catch (IOException e) { return; }
+            int sid;
+            synchronized (this) {
+                sid = nextSid;
+                nextSid = nextSid >= 0xffff ? 0x8001 : nextSid + 1;
+            }
+            try {
+                Stream s = new Stream(sid, c);
+                ByteBuffer port = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 8764);
+                send(T_OPEN, sid, port.array(), 0, 2);
+                s.start();
+            } catch (IOException e) {
+                try { c.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private void keepalive() {
+        while (!dead) {
+            SystemClock.sleep(500);
+            if (SystemClock.elapsedRealtime() - lastTx >= 1000) sendQuiet(T_PING, 0, null);
+        }
+    }
+
+    /** One TCP connection carried by the tunnel; pumps socket -> DATA within the peer's window. */
+    private final class Stream {
+        final int sid;
+        final Socket socket;
+        private int credit = peerWindow;
+        private boolean gone, sentClose, gotClose;
+
+        Stream(int sid, Socket socket) throws IOException {
+            this.sid = sid;
+            this.socket = socket;
+            socket.setTcpNoDelay(true);
+            streams.put(sid, this);
+        }
+
+        void start() {
+            Thread t = new Thread(this::pump, "xbulk-" + Integer.toHexString(sid));
+            t.setDaemon(true);
+            t.start();
+        }
+
+        synchronized void addCredit(int n) {
+            credit += n;
+            notifyAll();
+        }
+
+        private void pump() {
+            byte[] buf = new byte[256 * 1024 - 64];
+            try {
+                InputStream input = socket.getInputStream();
+                while (true) {
+                    int n;
+                    synchronized (this) {
+                        while (credit <= 0 && !gone) wait();
+                        if (gone) return;
+                        n = Math.min(credit, buf.length);
+                    }
+                    int r = input.read(buf, 0, n);
+                    if (r < 0) {
+                        send(T_CLOSE, sid, null, 0, 0);
+                        synchronized (this) { sentClose = true; }
+                        maybeDone();
+                        return;
+                    }
+                    synchronized (this) { credit -= r; }
+                    send(T_DATA, sid, buf, 0, r);
+                }
+            } catch (IOException | InterruptedException e) {
+                if (!gone) {
+                    sendQuiet(T_RESET, sid, null);
+                    kill();
+                }
+            }
+        }
+
+        void peerClosed() {
+            try { socket.shutdownOutput(); } catch (IOException ignored) {}
+            synchronized (this) { gotClose = true; }
+            maybeDone();
+        }
+
+        private void maybeDone() {
+            boolean done;
+            synchronized (this) { done = sentClose && gotClose; }
+            if (done) kill();
+        }
+
+        void kill() {
+            synchronized (this) {
+                gone = true;
+                notifyAll();
+            }
+            streams.remove(sid, this);
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+}

@@ -604,6 +604,7 @@ public final class StreamService extends Service {
         volatile InetAddress glasses;
         InetAddress phone;
         Network directNetwork;
+        int controlPort = 8764;   // the glasses' launcher; a local port when the USB Tunnel carries it
         long position, duration;
         long volumeRequestUntil, seekRequestUntil, requestedPosition, phaseRequestUntil;
         int requestedPhase;
@@ -1009,6 +1010,16 @@ public final class StreamService extends Service {
 
         private void findGlasses() throws IOException {
             directNetwork = null;
+            controlPort = 8764;
+            // USB Tunnel (glasses setting, off by default): use it when the glasses offer it;
+            // anything else keeps the USB network path below.
+            XBulk tunnel = XBulk.link(StreamService.this);
+            if (tunnel != null && tunnel.waitForLauncher(2000)) {
+                phone = glasses = InetAddress.getLoopbackAddress();
+                controlPort = tunnel.controlPort();
+                Log.i("XrealStream", "Using the USB tunnel");
+                return;
+            }
             ControlLink link = getIdleControl();
             if (link != null && link.network != null && Objects.equals(networkFor(link.phone), link.network)) {
                 phone = link.phone;
@@ -1101,7 +1112,7 @@ public final class StreamService extends Service {
                     control = socket;
                     if (directNetwork != null) directNetwork.bindSocket(socket);
                     socket.bind(new InetSocketAddress(phone, 0));
-                    socket.connect(new InetSocketAddress(glasses, 8764), 1500);
+                    socket.connect(new InetSocketAddress(glasses, controlPort), 1500);
                     socket.setTcpNoDelay(true);
                     socket.setSoTimeout(1500);
                     controlInput = new BufferedReader(new InputStreamReader(
