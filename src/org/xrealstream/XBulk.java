@@ -176,11 +176,17 @@ final class XBulk {
         catch (java.net.UnknownHostException e) { return InetAddress.getLoopbackAddress(); }
     }
 
+    /** Set by launcherAnswers(DAEMON_CONTROL_PORT): the rooted phone's daemon is installed
+     *  and running (it owns the glasses' USB interface), whether or not it is linked now. */
+    static volatile boolean daemonPresent;
+
     static boolean launcherAnswers(int port, long timeoutMs) {
         long until = SystemClock.elapsedRealtime() + timeoutMs;
+        if (port == DAEMON_CONTROL_PORT) daemonPresent = false;
         while (SystemClock.elapsedRealtime() < until) {
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress(LOOPBACK4, port), 500);
+                if (port == DAEMON_CONTROL_PORT) daemonPresent = true;
                 s.setSoTimeout(300);
                 // Refused on the glasses = RESET = EOF here. Accepted = the launcher waits for a line.
                 if (s.getInputStream().read() < 0) {
@@ -192,6 +198,10 @@ final class XBulk {
                 return true;
             } catch (java.net.ConnectException e) {
                 return false;   // nothing listens here
+            } catch (java.net.SocketException e) {
+                // the daemon resets at once while the glasses have no tunnel session
+                if (String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT).contains("reset")) return false;
+                SystemClock.sleep(150);
             } catch (IOException e) {
                 SystemClock.sleep(150);
             }

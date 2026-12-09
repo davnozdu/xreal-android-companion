@@ -1020,7 +1020,8 @@ public final class StreamService extends Service {
                 Log.i("XrealStream", "Using the USB tunnel (phone daemon)");
                 return;
             }
-            XBulk tunnel = XBulk.link(StreamService.this);
+            // With the daemon installed the app never touches USB itself (no permission dialog).
+            XBulk tunnel = XBulk.daemonPresent ? null : XBulk.link(StreamService.this);
             if (tunnel != null && tunnel.waitForLauncher(2000)) {
                 phone = glasses = InetAddress.getLoopbackAddress();
                 controlPort = tunnel.controlPort();
