@@ -37,7 +37,7 @@ public final class PlayerActivity extends Activity {
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
     private Button appSettings;
-    private Button primary, stop, audioTracks, phoneButtons, btRemote, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode;
+    private Button primary, stop, audioTracks, phoneButtons, btRemote, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode, tunnel;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
     private StreamService.State state;
@@ -156,6 +156,13 @@ public final class PlayerActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         updateBtRemoteLabel();
+        updateTunnelLabel();
+        // One bind probe, no packets: with the root module installed the app must not keep its
+        // USB attach handler on, and the label says who holds the tunnel.
+        new Thread(() -> {
+            XBulk.applyMode(PlayerActivity.this, XBulk.daemonRunning());
+            runOnUiThread(this::updateTunnelLabel);
+        }, "tunnel-check").start();
         ui.post(refresh);
     }
 
@@ -249,6 +256,10 @@ public final class PlayerActivity extends Activity {
         btRemote.setOnClickListener(v -> chooseBtRemote());
         add(media, btRemote, 10);
         updateBtRemoteLabel();
+        tunnel = button("", 0xff313a56, TEXT);
+        tunnel.setOnClickListener(v -> chooseTunnel());
+        add(media, tunnel, 10);
+        updateTunnelLabel();
         Button assistBtn = button("ИИ-ассистент (фото, скриншоты, диалоги)", 0xff313a56, TEXT);
         assistBtn.setOnClickListener(v -> AssistCompanion.show(this));
         add(media, assistBtn, 10);
@@ -469,6 +480,33 @@ public final class PlayerActivity extends Activity {
         boolean globalOn = GlassRemoteBridge.isAccessibilityEnabled(this);
         String mode = rootOn ? "root" : (globalOn ? "без root" : "настроить");
         btRemote.setText("Bluetooth-пульт · " + name + " · ±" + stepText + " (" + mode + ")");
+    }
+
+    /**
+     * Who holds the glasses' USB tunnel. The interface has one owner (usbfs claim), so the
+     * setting is not cosmetic: it decides whether the app may touch USB at all.
+     */
+    private void updateTunnelLabel() {
+        String who = XBulk.MODE_LABELS[XBulk.mode(this)];
+        if (XBulk.mode(this) != XBulk.MODE_APP && XBulk.daemonPresent) who += " · модуль на связи";
+        if (XBulk.mode(this) == XBulk.MODE_MODULE) who += " · USB не трогаем";
+        tunnel.setText("USB-туннель · " + who);
+    }
+
+    private void chooseTunnel() {
+        String[] items = {
+                "Авто — туннель держит root-модуль, если он отвечает (по умолчанию)",
+                "Только root-модуль — приложение не берёт USB и не просит разрешение",
+                "Только приложение — само берёт USB (модуль не установлен)",
+        };
+        new android.app.AlertDialog.Builder(this).setTitle("Кто держит USB-туннель")
+                .setSingleChoiceItems(items, XBulk.mode(this), (dialog, which) -> {
+                    getSharedPreferences(StreamService.PREFS, MODE_PRIVATE).edit()
+                            .putInt(XBulk.PREF_TUNNEL, which).apply();
+                    XBulk.applyMode(this, XBulk.daemonPresent);
+                    updateTunnelLabel();
+                    dialog.dismiss();
+                }).setNegativeButton("Отмена", null).show();
     }
 
     private void chooseBtRemote() {

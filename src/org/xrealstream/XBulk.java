@@ -1,8 +1,10 @@
 package org.xrealstream;
 
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -44,6 +46,40 @@ final class XBulk {
     private static final int HDR = 8, WINDOW = 1 << 20;
     private static final String ACTION_PERMISSION = "org.xrealstream.USB_PERMISSION";
 
+    /**
+     * Who owns the glasses' tunnel interface. The interface takes one owner at a time (usbfs
+     * claim), so exactly one side must claim it: the cast-cancel root module's daemon or this app.
+     */
+    static final int MODE_AUTO = 0, MODE_MODULE = 1, MODE_APP = 2;
+    static final String PREF_TUNNEL = "tunnel_source";
+    static final String[] MODE_LABELS = {"Авто", "Root-модуль", "Приложение"};
+
+    static int mode(Context context) {
+        int value = context.getSharedPreferences(StreamService.PREFS, Context.MODE_PRIVATE)
+                .getInt(PREF_TUNNEL, MODE_AUTO);
+        return value < MODE_AUTO || value > MODE_APP ? MODE_AUTO : value;
+    }
+
+    /**
+     * Nothing to ask for when the tunnel is not ours: the USB attach handler only exists to
+     * get a permission grant, and a disabled component is not started on every attach (no
+     * dialog, no wakeup). Re-enabling is the same call with the default state.
+     */
+    static void applyMode(Context context, boolean daemonPresent) {
+        int mode = mode(context);
+        // MODE_APP needs the attach handler even with the module installed: the app asks for USB.
+        boolean attach = mode == MODE_APP || (mode == MODE_AUTO && !daemonPresent);
+        // The root module disables the same component with pm; the app must not turn it back on.
+        int state = attach ? PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+        try {
+            context.getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(context, UsbAttachActivity.class), state,
+                    PackageManager.DONT_KILL_APP);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     private static XBulk current;
     private static long permissionAskedFor = -1;
 
@@ -66,6 +102,12 @@ final class XBulk {
     static synchronized XBulk link(Context context) {
         if (current != null && !current.dead) return current;
         current = null;
+        if (mode(context) == MODE_MODULE) {
+            // The root module's daemon owns the interface; claiming it here would only make the
+            // two fight for it (usbfs gives it to one, the other sees EBUSY and the link drops).
+            Log.i(TAG, "USB tunnel: the root module owns it, the app keeps off USB");
+            return null;
+        }
         UsbManager usb = context.getSystemService(UsbManager.class);
         if (usb == null) return null;
         for (UsbDevice device : usb.getDeviceList().values()) {
@@ -176,9 +218,29 @@ final class XBulk {
         catch (java.net.UnknownHostException e) { return InetAddress.getLoopbackAddress(); }
     }
 
-    /** Set by launcherAnswers(DAEMON_CONTROL_PORT): the rooted phone's daemon is installed
-     *  and running (it owns the glasses' USB interface), whether or not it is linked now. */
+    /** Set by launcherAnswers(DAEMON_CONTROL_PORT) and daemonRunning(): the rooted phone's daemon
+     *  is installed and running (it owns the glasses' USB interface), whether or not it is linked
+     *  now. What the app needs to know before it even thinks about claiming USB itself. */
     static volatile boolean daemonPresent;
+
+    /**
+     * True when something listens on the daemon's local control port. This is a bind probe, not a
+     * connection: the daemon binds 127.0.0.1:18764 at start (before any glasses), so a successful
+     * bind means nobody is there and costs no packets — connecting instead would make the daemon
+     * open a stream to the glasses' launcher just to answer "I exist".
+     */
+    static boolean daemonRunning() {
+        boolean running;
+        try (ServerSocket probe = new ServerSocket()) {
+            probe.setReuseAddress(true);
+            probe.bind(new InetSocketAddress(LOOPBACK4, DAEMON_CONTROL_PORT), 1);
+            running = false;
+        } catch (IOException e) {
+            running = true;
+        }
+        daemonPresent = running;
+        return running;
+    }
 
     static boolean launcherAnswers(int port, long timeoutMs) {
         long until = SystemClock.elapsedRealtime() + timeoutMs;

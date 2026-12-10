@@ -1013,20 +1013,32 @@ public final class StreamService extends Service {
             controlPort = 8764;
             // USB Tunnel (glasses setting, off by default): use it when the glasses offer it;
             // anything else keeps the USB network path below.
-            if (XBulk.launcherAnswers(XBulk.DAEMON_CONTROL_PORT, 2000)) {
+            int tunnelSource = XBulk.mode(StreamService.this);
+            // "Installed and listening" — a bind probe on the daemon's control port: no packets,
+            // no stream to the glasses, works while the glasses have their tunnel switched off.
+            boolean daemon = tunnelSource != XBulk.MODE_APP && XBulk.daemonRunning();
+            XBulk.applyMode(StreamService.this, daemon);
+            if (daemon && XBulk.launcherAnswers(XBulk.DAEMON_CONTROL_PORT, 2000)) {
                 // rooted phone: the cast-cancel module's daemon already holds the tunnel
                 phone = glasses = XBulk.LOOPBACK4;
                 controlPort = XBulk.DAEMON_CONTROL_PORT;
                 Log.i("XrealStream", "Using the USB tunnel (phone daemon)");
                 return;
             }
-            // With the daemon installed the app never touches USB itself (no permission dialog).
-            XBulk tunnel = XBulk.daemonPresent ? null : XBulk.link(StreamService.this);
-            if (tunnel != null && tunnel.waitForLauncher(2000)) {
-                phone = glasses = InetAddress.getLoopbackAddress();
-                controlPort = tunnel.controlPort();
-                Log.i("XrealStream", "Using the USB tunnel");
-                return;
+            if (tunnelSource == XBulk.MODE_MODULE) {
+                // Chosen by hand and not linked right now (glasses' tunnel off or the daemon
+                // starting): go over the USB network, never claim the interface — that is the
+                // daemon's job and two owners would only take it from each other.
+                Log.i("XrealStream", "USB tunnel: the root module is not linked, using the USB network");
+            } else {
+                // With the daemon installed the app never touches USB itself (no permission dialog).
+                XBulk tunnel = daemon ? null : XBulk.link(StreamService.this);
+                if (tunnel != null && tunnel.waitForLauncher(2000)) {
+                    phone = glasses = InetAddress.getLoopbackAddress();
+                    controlPort = tunnel.controlPort();
+                    Log.i("XrealStream", "Using the USB tunnel");
+                    return;
+                }
             }
             ControlLink link = getIdleControl();
             if (link != null && link.network != null && Objects.equals(networkFor(link.phone), link.network)) {
