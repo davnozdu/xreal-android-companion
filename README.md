@@ -1,5 +1,7 @@
 # XREAL Stream
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
+
 Android-приложение для воспроизведения видео на XREAL One Pro по USB. Телефон выбирает источник, показывает разрешение и управляет воспроизведением. Плеер на очках декодирует видео для двух панелей 1920 × 1080.
 
 ## Использование
@@ -39,3 +41,13 @@ adb install -r dist/xreal-stream-debug.apk
 Усиление +6, +12 и +18 дБ применяется к декодированному звуку на телефоне. Режим «Автоматически» использует системный аудиовыход, включая USB-гарнитуру XREAL. В режиме «Телефон / Bluetooth» приложение предпочитает подключённые Bluetooth-наушники или динамик телефона.
 
 APK из GitHub Actions включает модуль [AndroidX Media3 FFmpeg](https://github.com/androidx/media/tree/1.8.0/libraries/decoder_ffmpeg) для программного декодирования AC-3, E-AC-3, DTS и TrueHD/MLP. [FFmpeg n6.1.6](https://github.com/FFmpeg/FFmpeg/tree/f1e3a2bf7a2f2cde936d1ed97f09a26853d20125) собирается с открытыми LGPL-компонентами скриптом `tools/build-ffmpeg-audio.sh`.
+
+## Поддержать проект
+
+Проект делается один, в свободное время и бесплатно. Если он сэкономил вам время —
+можно отблагодарить:
+
+- **GitHub Sponsors**: https://github.com/sponsors/davnozdu — разово или ежемесячно
+- **PayPal**: https://paypal.me/davnozdu
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
