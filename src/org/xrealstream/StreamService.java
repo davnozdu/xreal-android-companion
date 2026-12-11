@@ -523,6 +523,18 @@ public final class StreamService extends Service {
         else playbackWakeLock.release();
     }
 
+    /**
+     * A live session polls the glasses, and that polling has to run while the phone sleeps, so the
+     * worker keeps the CPU awake. The exception is a paused session with the paused poll switched
+     * off ("Выкл."): there is nothing to poll, and a PARTIAL_WAKE_LOCK then only keeps the phone out
+     * of deep sleep until the user comes back. Resume in that mode comes from the phone, as the
+     * setting says.
+     */
+    private boolean needsCpuAwake(int phase) {
+        if (phase == PAUSED) return pausedPoll(this) != 5;
+        return phase < ENDED;
+    }
+
     private Notification notification(State state) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Видео в очках",
@@ -551,7 +563,7 @@ public final class StreamService extends Service {
             State old = current;
             current = state;
             // A resume pressed on the glasses still needs status polling while the phone screen is off.
-            keepCpuAwake(state.phase < ENDED);
+            keepCpuAwake(needsCpuAwake(state.phase));
             syncPhoneAudio(session, state, old);
             session.sendStatus(state);
             publishMediaSession(state, old);
