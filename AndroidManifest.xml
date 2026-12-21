@@ -46,6 +46,8 @@
                 <data android:mimeType="video/*"/>
             </intent-filter>
         </activity>
+        <activity android:name=".BoosteroidActivity" android:exported="false"
+                  android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation"/>
         <activity android:name=".BackgroundPlaybackActivity" android:exported="true"
                   android:theme="@android:style/Theme.NoDisplay"/>
         <!-- USB Tunnel: Android offers XREAL Stream when glasses with the tunnel interface
@@ -61,6 +63,8 @@
         </activity>
         <service android:name=".StreamService" android:exported="false"
                  android:foregroundServiceType="connectedDevice|mediaPlayback"/>
+        <service android:name=".BoosteroidBridgeService" android:exported="false"
+                 android:foregroundServiceType="mediaPlayback"/>
         <!-- Debug SSH relay to the glasses; only adb shell holds DUMP, see DebugRelay. -->
         <service android:name=".DebugRelay" android:exported="true"
                  android:permission="android.permission.DUMP"

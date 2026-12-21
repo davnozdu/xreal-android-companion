@@ -36,7 +36,7 @@ public final class PlayerActivity extends Activity {
     private String session;
     private boolean external, draggingTime, draggingVolume;
     private TextView source, connection, format, time, volumeLabel;
-    private Button appSettings;
+    private Button appSettings, boosteroidBtn;
     private Button primary, stop, audioTracks, phoneButtons, btRemote, pausedPoll, audioOutput, audioGain, previousEpisode, nextEpisode, tunnel;
     private LinearLayout episodeControls;
     private SeekBar timeline, volume;
@@ -157,6 +157,8 @@ public final class PlayerActivity extends Activity {
         super.onStart();
         updateBtRemoteLabel();
         updateTunnelLabel();
+        if (boosteroidBtn != null) boosteroidBtn.setText(BoosteroidBridgeService.status(this));
+        if (BoosteroidBridgeService.isLoggedIn(this)) BoosteroidBridgeService.ensureStarted(this);
         // One bind probe, no packets: with the root module installed the app must not keep its
         // USB attach handler on, and the label says who holds the tunnel.
         new Thread(() -> {
@@ -248,6 +250,9 @@ public final class PlayerActivity extends Activity {
         Button plex = button(PlexLogin.status(this), 0xff313a56, TEXT);
         plex.setOnClickListener(v -> PlexLogin.show(this, () -> plex.setText(PlexLogin.status(this))));
         add(media, plex, 10);
+        boosteroidBtn = button(BoosteroidBridgeService.status(this), 0xff2b5c49, ACCENT);
+        boosteroidBtn.setOnClickListener(v -> startActivity(new Intent(this, BoosteroidActivity.class)));
+        add(media, boosteroidBtn, 10);
         appSettings = button("", 0xff313a56, TEXT);
         appSettings.setOnClickListener(v -> chooseAppSettings());
         add(media, appSettings, 10);
