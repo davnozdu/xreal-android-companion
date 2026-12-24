@@ -253,6 +253,12 @@ public final class PlayerActivity extends Activity {
         boosteroidBtn = button(BoosteroidBridgeService.status(this), 0xff2b5c49, ACCENT);
         boosteroidBtn.setOnClickListener(v -> startActivity(new Intent(this, BoosteroidActivity.class)));
         add(media, boosteroidBtn, 10);
+        Button pad = button("Геймпад для игр в очках", 0xff2b5c49, ACCENT);
+        pad.setOnClickListener(v -> startActivity(new Intent(this, GamepadActivity.class)));
+        add(media, pad, 10);
+        Button files = button("Файлы на очках", 0xff313a56, TEXT);
+        files.setOnClickListener(v -> startActivity(new Intent(this, FilesActivity.class)));
+        add(media, files, 10);
         appSettings = button("", 0xff313a56, TEXT);
         appSettings.setOnClickListener(v -> chooseAppSettings());
         add(media, appSettings, 10);

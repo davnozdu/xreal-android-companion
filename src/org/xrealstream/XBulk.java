@@ -95,7 +95,7 @@ final class XBulk {
     private volatile long lastRx, lastTx;
     private volatile int peerWindow = 256 * 1024;
     private int nextSid = 0x8001;
-    private ServerSocket control;
+    private ServerSocket control, files;
     private final String deviceName;
 
     /** A working link to the glasses' tunnel, or null (use the USB network). Never blocks > ~1.5 s. */
@@ -185,9 +185,9 @@ final class XBulk {
         }
         if (!linked) return false;
         control = new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
-        Thread a = new Thread(this::acceptControl, "xbulk-ctl");
-        a.setDaemon(true);
-        a.start();
+        files = new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
+        forward(control, 8764);
+        forward(files, GlassFiles.PORT);
         Thread p = new Thread(this::keepalive, "xbulk-ping");
         p.setDaemon(true);
         p.start();
@@ -195,6 +195,18 @@ final class XBulk {
     }
 
     int controlPort() { return control.getLocalPort(); }
+
+    /** The glasses' web portal (needs a tunnel daemon there that lets the phone open 8080). */
+    int filesPort() { return files.getLocalPort(); }
+
+    private void forward(ServerSocket from, int glassesPort) {
+        Thread a = new Thread(() -> accept(from, glassesPort), "xbulk-" + glassesPort);
+        a.setDaemon(true);
+        a.start();
+    }
+
+    /** The link this app already holds, without trying to make one. */
+    static synchronized XBulk currentLink() { return current != null && !current.dead ? current : null; }
 
     boolean alive() { return !dead; }
 
@@ -277,6 +289,7 @@ final class XBulk {
         for (Stream s : streams.values()) s.kill();
         streams.clear();
         try { if (control != null) control.close(); } catch (IOException ignored) {}
+        try { if (files != null) files.close(); } catch (IOException ignored) {}
         try { conn.releaseInterface(intf); } catch (RuntimeException ignored) {}
         conn.close();
         synchronized (helloLock) { helloLock.notifyAll(); }
@@ -415,10 +428,10 @@ final class XBulk {
         }
     }
 
-    private void acceptControl() {
+    private void accept(ServerSocket from, int glassesPort) {
         while (!dead) {
             Socket c;
-            try { c = control.accept(); } catch (IOException e) { return; }
+            try { c = from.accept(); } catch (IOException e) { return; }
             int sid;
             synchronized (this) {
                 sid = nextSid;
@@ -426,7 +439,7 @@ final class XBulk {
             }
             try {
                 Stream s = new Stream(sid, c);
-                ByteBuffer port = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 8764);
+                ByteBuffer port = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((short) glassesPort);
                 send(T_OPEN, sid, port.array(), 0, 2);
                 s.start();
             } catch (IOException e) {
