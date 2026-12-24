@@ -114,7 +114,6 @@ public final class FilesActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xff151a2b);
         root.setPadding(dp(18), dp(18), dp(18), dp(14));
-        root.setFitsSystemWindows(true);
         TextView title = text(24, TEXT);
         title.setText("Файлы на очках");
         root.addView(title);
@@ -178,7 +177,11 @@ public final class FilesActivity extends Activity {
         side.leftMargin = dp(8);
         bottom.addView(button("  Новая папка  ", 0xff313a56, TEXT, this::newFolder), side);
         root.addView(bottom);
-        setContentView(root);
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.setBackgroundColor(0xff151a2b);
+        frame.setFitsSystemWindows(true);       // replaces the padding of the view it is set on
+        frame.addView(root);
+        setContentView(frame);
         showUpload();
     }
 

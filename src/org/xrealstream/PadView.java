@@ -65,12 +65,12 @@ final class PadView extends View {
             key("Y", PadPacket.Y, DARK, 2.95f, -0.95f, 0.55f);
             key("Z", PadPacket.R1, DARK, 1.3f, -1.3f, 0.55f);
         } else {
-            key("A", PadPacket.A, 0xff2e7d4f, 2.5f, 1.7f, 0.72f);
-            key("B", PadPacket.B, RED, 1.1f, 0.35f, 0.72f);
-            key("X", PadPacket.X, 0xff2f5fa8, 3.9f, 0.35f, 0.72f);
-            key("Y", PadPacket.Y, 0xff9a7a1e, 2.5f, -1.0f, 0.72f);
-            keys.add(new Key("L", PadPacket.L1, DARK, -1.6f, -2.0f, 0.42f, true));
-            keys.add(new Key("R", PadPacket.R1, DARK, 1.6f, -2.35f, 0.42f, true));
+            key("A", PadPacket.A, 0xff2e7d4f, 2.5f, 1.8f, 0.72f);
+            key("B", PadPacket.B, RED, 1.1f, 0.45f, 0.72f);
+            key("X", PadPacket.X, 0xff2f5fa8, 3.9f, 0.45f, 0.72f);
+            key("Y", PadPacket.Y, 0xff9a7a1e, 2.5f, -0.9f, 0.72f);
+            keys.add(new Key("L", PadPacket.L1, DARK, -1.6f, -2.15f, 0.42f, true));
+            keys.add(new Key("R", PadPacket.R1, DARK, 1.6f, -2.15f, 0.42f, true));
         }
         release();
         invalidate();
@@ -101,8 +101,12 @@ final class PadView extends View {
     /** Below zero: counted from the left edge. */
     private float x(Key k) { return k.x < 0 ? -k.x * unit : getWidth() - k.x * unit; }
     private float y(Key k) { return getHeight() / 2f + k.y * unit; }
-    private float smallX(int i) { return getWidth() / 2f + (i == 0 ? -1.05f : 1.05f) * unit; }
-    private float smallY() { return getHeight() / 2f + 1.75f * unit; }
+    /** SELECT and START: side by side, or one above the other where six buttons leave less room. */
+    private float smallX(int i) {
+        if (layout == SEGA) return (crossX + crossR + getWidth() - 5.4f * unit) / 2;
+        return getWidth() / 2f + (i == 0 ? -1.05f : 1.05f) * unit;
+    }
+    private float smallY(int i) { return getHeight() / 2f + (layout == SEGA && i == 0 ? 0.65f : 1.75f) * unit; }
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
@@ -139,7 +143,7 @@ final class PadView extends View {
             if (k.pill ? Math.abs(dx) < r * 2.6f && Math.abs(dy) < r * 1.5f : Math.hypot(dx, dy) < r * 1.32f) bits |= k.bits;
         }
         for (int i = 0; i < 2; i++)
-            if (Math.abs(px - smallX(i)) < unit * 0.95f && Math.abs(py - smallY()) < unit * 0.55f)
+            if (Math.abs(px - smallX(i)) < unit * 0.95f && Math.abs(py - smallY(i)) < unit * 0.55f)
                 bits |= i == 0 ? PadPacket.SELECT : PadPacket.START;
         return bits;
     }
@@ -161,7 +165,7 @@ final class PadView extends View {
             button(c, box, r, k.label, k.color, (state.buttons & k.bits) != 0, k.label.length() > 1 ? 0.3f * unit : r * 0.8f);
         }
         for (int i = 0; i < 2; i++) {
-            float x = smallX(i), y = smallY(), h = unit * 0.3f;
+            float x = smallX(i), y = smallY(i), h = unit * 0.3f;
             int bit = i == 0 ? PadPacket.SELECT : PadPacket.START;
             button(c, new RectF(x - unit * 0.8f, y - h, x + unit * 0.8f, y + h), h, i == 0 ? "SELECT" : "START",
                     DARK, (state.buttons & bit) != 0, unit * 0.27f);
