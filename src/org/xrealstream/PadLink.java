@@ -108,7 +108,16 @@ final class PadLink implements AutoCloseable {
             }
             peer = from;
             heard = SystemClock.elapsedRealtime();
+            answer();
         }
+    }
+
+    /** The first player's state, even if idle: the glasses learn that the phone is there and keep their socket. */
+    private synchronized void answer() {
+        if (packets[0] == null) packets[0] = PadPacket.build(new PadPacket.State(), 0, false);
+        left[0] = Math.max(left[0], 1);
+        dirty = true;
+        notifyAll();
     }
 
     /** The glasses come from USB or through the tunnel on this phone, never from the Wi-Fi network. */

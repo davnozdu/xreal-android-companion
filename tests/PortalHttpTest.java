@@ -39,6 +39,10 @@ public final class PortalHttpTest {
         check(ls.contains("\"n\":\"Танчики 100% (J).nes\",\"d\":0,\"s\":9000001") && !ls.contains(".part"), "ls " + ls);
         check(java.util.Arrays.equals(data, call("GET", "/file?p=" + PortalHttp.encode(name), pw, null).body), "content");
         try {
+            call("PUT", "/api/put?p=%2Fy.part", pw, new PortalHttp.Body(new ByteArrayInputStream(data), 1000, null));
+            check(false, "a file longer than announced is not cut silently");
+        } catch (IOException expected) {}
+        try {
             call("PUT", "/api/put?p=%2Fx.part", pw, new PortalHttp.Body(new ByteArrayInputStream(data), data.length, n -> n < 1_000_000));
             check(false, "stop");
         } catch (InterruptedIOException expected) {}

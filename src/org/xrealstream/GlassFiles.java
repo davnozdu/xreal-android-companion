@@ -87,7 +87,7 @@ final class GlassFiles {
         ways.add(() -> local(DAEMON_PORT));
         ways.add(() -> {
             XBulk own = XBulk.currentLink();
-            if (own == null && !XBulk.daemonRunning()) own = XBulk.link(context);
+            if (own == null && (XBulk.mode(context) == XBulk.MODE_APP || !XBulk.daemonRunning())) own = XBulk.link(context);
             if (own == null) throw new IOException("нет туннеля");
             return local(own.filesPort());
         });

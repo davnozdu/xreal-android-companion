@@ -273,7 +273,7 @@ public final class FilesActivity extends Activity {
                 entries.clear();
                 entries.addAll(result);
                 adapter.notifyDataSetChanged();
-                say((glasses.freeMb >= 0 ? "Свободно " + Formatter.formatShortFileSize(this, glasses.freeMb * 1000 * 1000) : "")
+                say((glasses.freeMb >= 0 ? "Свободно " + Formatter.formatShortFileSize(this, glasses.freeMb * 1024 * 1024) : "")
                         + (glasses.truncated ? " · папка велика, показано не всё" : ""));
             });
         });
@@ -302,24 +302,27 @@ public final class FilesActivity extends Activity {
     }
 
     private void newFolder() {
+        String in = folder;
         EditText field = new EditText(this);
         field.setSingleLine();
         new AlertDialog.Builder(this).setTitle("Новая папка").setView(field)
                 .setPositiveButton("Создать", (d, w) -> {
                     String name = FileNames.clean(field.getText().toString());
-                    work(() -> { glasses.makeFolder(join(folder, name)); ui.post(() -> open(folder)); });
+                    work(() -> { glasses.makeFolder(join(in, name)); ui.post(() -> open(folder)); });
                 })
                 .setNegativeButton("Отмена", null).show();
     }
 
+    /** The folder is taken now: the list may change while the questions are on the screen. */
     private void actions(GlassFiles.Entry e) {
+        String in = folder;
         new AlertDialog.Builder(this).setTitle(e.name)
                 .setItems(new String[]{"Переименовать", "Удалить"}, (d, which) -> {
-                    if (which == 0) rename(e); else confirmRemove(e);
+                    if (which == 0) rename(in, e); else confirmRemove(in, e);
                 }).show();
     }
 
-    private void rename(GlassFiles.Entry e) {
+    private void rename(String in, GlassFiles.Entry e) {
         EditText field = new EditText(this);
         field.setSingleLine();
         field.setText(e.name);
@@ -328,16 +331,16 @@ public final class FilesActivity extends Activity {
                     String name = FileNames.clean(field.getText().toString());
                     if (name.equals(e.name)) return;
                     if (has(name)) { say("«" + name + "» здесь уже есть"); return; }
-                    work(() -> { glasses.move(join(folder, e.name), join(folder, name)); ui.post(() -> open(folder)); });
+                    work(() -> { glasses.move(join(in, e.name), join(in, name)); ui.post(() -> open(folder)); });
                 })
                 .setNegativeButton("Отмена", null).show();
     }
 
-    private void confirmRemove(GlassFiles.Entry e) {
+    private void confirmRemove(String in, GlassFiles.Entry e) {
         new AlertDialog.Builder(this).setTitle("Удалить с очков?")
                 .setMessage(e.folder ? "Папка «" + e.name + "» и всё, что в ней." : e.name)
                 .setPositiveButton("Удалить", (d, w) ->
-                        work(() -> { glasses.remove(join(folder, e.name)); ui.post(() -> open(folder)); }))
+                        work(() -> { glasses.remove(join(in, e.name)); ui.post(() -> open(folder)); }))
                 .setNegativeButton("Отмена", null).show();
     }
 
@@ -399,7 +402,7 @@ public final class FilesActivity extends Activity {
         }
         if (glasses.freeMb >= 0 && total / (1024 * 1024) + 8 > glasses.freeMb) {
             say("Не поместится: нужно " + Formatter.formatShortFileSize(this, total) + ", свободно "
-                    + Formatter.formatShortFileSize(this, glasses.freeMb * 1000 * 1000));
+                    + Formatter.formatShortFileSize(this, glasses.freeMb * 1024 * 1024));
             return;
         }
         if (same.length() == 0) { start(files, folder); return; }

@@ -62,6 +62,7 @@ final class PortalHttp {
                 done += n;
                 if (body.progress != null && !body.progress.sent(done)) throw new InterruptedIOException("отменено");
             }
+            if (broken == null && body.in.read() >= 0) throw new IOException("файл на телефоне длиннее, чем обещано");
         }
         out.flush();
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
